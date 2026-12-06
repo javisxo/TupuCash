@@ -429,6 +429,8 @@ class S {
   String get updateNeedsPermission => _('Permite «Instalar apps desconocidas» para TupuCash y vuelve a pulsar Actualizar. Tus datos no se tocan.',
       'Allow “Install unknown apps” for TupuCash and tap Update again. Your data is not touched.');
   String get updateFailed => _('No se ha podido descargar. Inténtalo de nuevo o descárgala desde la página.', 'Download failed. Try again or get it from the page.');
+  String get updateCorrupt => _('La descarga no coincide con la versión publicada (comprobación SHA-256), así que no se instala. Inténtalo de nuevo.',
+      'The download does not match the published version (SHA-256 check), so it won’t be installed. Try again.');
   String get openReleasePage => _('Abrir la página', 'Open the page');
   String get updateDataSafe => _('Se instala encima: tus datos se conservan.', 'It installs over the current one: your data is kept.');
   String cryptoSetupTitle(String account) => _('¿Qué criptomoneda es «$account»?', 'Which cryptocurrency is “$account”?');
@@ -603,7 +605,17 @@ class S {
   String get backupTitle => _('Copia de seguridad', 'Backup');
   String get backupSub => _('Guardar o recuperar todos tus datos en un fichero', 'Save or restore all your data to a file');
   String get backupExport => _('Guardar copia', 'Save backup');
-  String get backupExportSub => _('Un fichero con todas tus huchas, cuentas y movimientos', 'One file with all your jars, accounts and transactions');
+  String get yourData => _('Tus datos', 'Your data');
+  String get exportDataSettings => _('Exportar datos y ajustes', 'Export data and settings');
+  String get exportDataSettingsSub => _('Un fichero .tupucash con todas tus huchas, movimientos y ajustes, para guardarlo o enviarlo', 'A .tupucash file with all your jars, transactions and settings, to keep or send');
+  String get restoreDataSettings => _('Copias y recuperar', 'Backups and restore');
+  String get restoreDataSettingsSub => _('Copias automáticas, recuperar una copia y exportar todo', 'Automatic backups, restore a backup and export everything');
+  String get restoreWhat => _('¿Qué quieres recuperar?', 'What do you want to restore?');
+  String get restoreAll => _('Datos y ajustes', 'Data and settings');
+  String get restoreAllSub => _('Tema, idioma, avisos, copias automáticas, plantillas de CSV… (el PIN no: lo pones de nuevo en este móvil)', 'Theme, language, reminders, automatic backups, CSV templates… (not the PIN: set it again on this phone)');
+  String get restoreDataOnly => _('Solo los datos', 'Data only');
+  String get restoreDataOnlySub => _('Los ajustes de este móvil se quedan como están', 'This phone’s settings stay as they are');
+  String get backupExportSub => _('Un fichero con todas tus huchas, movimientos y ajustes', 'One file with all your jars, transactions and settings');
   String get backupShare => _('Compartir copia', 'Share backup');
   String get backupShareSub => _('Enviarla a Drive, al correo…', 'Send it to Drive, email…');
   String get backupRestore => _('Recuperar una copia', 'Restore a backup');

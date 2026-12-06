@@ -212,6 +212,15 @@ class SettingsPage extends ConsumerWidget {
         ),
         SectionLabel(s.security),
         const GuideTarget('set.security', child: SecurityPanel()),
+        SectionLabel(s.yourData),
+        Panel(
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          child: Column(children: [
+            GuideTarget('set.export', child: moreRow(Icons.ios_share_rounded, s.exportDataSettings, s.exportDataSettingsSub, () => shareFullBackup(ref))),
+            moreRow(Icons.settings_backup_restore_rounded, s.restoreDataSettings, s.restoreDataSettingsSub,
+                () => Navigator.push(context, appPageRoute(builder: (_) => const BackupPage()))),
+          ]),
+        ),
         SectionLabel(s.updates),
         const UpdatesPanel(),
         SectionLabel(s.appearance),

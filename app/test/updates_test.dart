@@ -13,7 +13,7 @@ Map<String, dynamic> release(String tag) => {
       'draft': false,
       'prerelease': false,
       'assets': [
-        {'name': 'TupuCash-${tag.substring(1)}-arm64.apk', 'browser_download_url': 'https://x/a.apk', 'size': 10},
+        {'name': 'TupuCash-${tag.substring(1)}-arm64.apk', 'browser_download_url': 'https://x/a.apk', 'size': 10, 'digest': 'sha256:${'A' * 64}'},
         {'name': 'TupuCash-${tag.substring(1)}-universal.apk', 'browser_download_url': 'https://x/u.apk', 'size': 30},
       ],
     };
@@ -76,5 +76,31 @@ void main() {
     final offline = Updates(repo, current: '0.8.7', fetchLatest: () async => null);
     expect((await offline.check(force: true)).checked, isFalse);
     await db.close();
+  });
+
+  test('SHA-256: el de GitHub, el de SHA256SUMS.txt y la comprobación de la descarga', () async {
+    final r = AppRelease.fromGitHub(release('v0.8.8'))!;
+    expect(r.apks.first.sha256, 'a' * 64);
+    expect(r.apks.last.sha256, isNull);
+    final sums = parseSha256Sums('${'b' * 64}  TupuCash-0.8.8-universal.apk\n${'c' * 64} *otro.apk\nbasura\n');
+    expect(sums, {'TupuCash-0.8.8-universal.apk': 'b' * 64, 'otro.apk': 'c' * 64});
+    final dir = await Directory.systemTemp.createTemp('sha');
+    final f = File('${dir.path}/x')..writeAsStringSync('abc');
+    expect(await sha256OfFile(f), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+    // Una descarga servida localmente: la buena pasa; con otro hash, se borra y no se instala.
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    server.listen((req) async {
+      req.response.add('abc'.codeUnits);
+      await req.response.close();
+    });
+    final url = 'http://127.0.0.1:${server.port}/app.apk';
+    final ok = await Updates.download((name: 'ok.apk', url: url, size: 3, sha256: null), dir,
+        sha256: 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+    expect(ok.existsSync(), isTrue);
+    await expectLater(Updates.download((name: 'mal.apk', url: url, size: 3, sha256: 'f' * 64), dir), throwsA(isA<UpdateIntegrityException>()));
+    expect(File('${dir.path}/mal.apk').existsSync(), isFalse, reason: 'lo que no coincide se borra');
+    await expectLater(Updates.download((name: 'corta.apk', url: url, size: 99, sha256: null), dir), throwsA(isA<UpdateIntegrityException>()));
+    await server.close(force: true);
+    await dir.delete(recursive: true);
   });
 }

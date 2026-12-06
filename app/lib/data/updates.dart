@@ -1,10 +1,13 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:pointycastle/digests/sha256.dart';
 
 import 'repository.dart';
 
 /// Versión de esta compilación (la misma que `pubspec.yaml`; un test comprueba que coinciden).
-const appVersion = '0.8.7';
+const appVersion = '0.8.8';
 
 /// Repositorio público donde se publican las versiones (GitHub Releases con las APK).
 const updateRepo = 'v4lv3rd3/TupuCash';
@@ -14,11 +17,14 @@ class AppRelease {
   final String version; // «0.8.8» (sin la «v» de la etiqueta)
   final String notes;
   final String pageUrl;
-  final List<({String name, String url, int size})> apks;
-  const AppRelease({required this.version, required this.notes, required this.pageUrl, required this.apks});
+  final List<Apk> apks;
+
+  /// Fichero con los SHA-256 de las APK («SHA256SUMS.txt»), por si la API no da el de cada una.
+  final String? sumsUrl;
+  const AppRelease({required this.version, required this.notes, required this.pageUrl, required this.apks, this.sumsUrl});
 
   /// La APK para este móvil: la de arm64 si el procesador lo es; si no, la universal.
-  ({String name, String url, int size})? apkFor(List<String> abis) {
+  Apk? apkFor(List<String> abis) {
     final arm64 = abis.any((a) => a.contains('arm64'));
     return apks.where((a) => arm64 && a.name.contains('arm64')).firstOrNull ??
         apks.where((a) => a.name.contains('universal')).firstOrNull ??
@@ -35,10 +41,48 @@ class AppRelease {
       apks: [
         for (final a in (j['assets'] as List? ?? const []).cast<Map>())
           if ((a['name'] as String? ?? '').endsWith('.apk'))
-            (name: a['name'] as String, url: a['browser_download_url'] as String, size: (a['size'] as num?)?.toInt() ?? 0),
+            (
+              name: a['name'] as String,
+              url: a['browser_download_url'] as String,
+              size: (a['size'] as num?)?.toInt() ?? 0,
+              // GitHub da el SHA-256 de cada fichero publicado («sha256:…»).
+              sha256: (a['digest'] as String?)?.startsWith('sha256:') == true ? (a['digest'] as String).substring(7).toLowerCase() : null,
+            ),
       ],
+      sumsUrl: [
+        for (final a in (j['assets'] as List? ?? const []).cast<Map>())
+          if (a['name'] == 'SHA256SUMS.txt') a['browser_download_url'] as String,
+      ].firstOrNull,
     );
   }
+}
+
+/// Una APK publicada: nombre, enlace, tamaño y su SHA-256 (si se conoce).
+typedef Apk = ({String name, String url, int size, String? sha256});
+
+/// «hash  nombre» por línea (formato de `sha256sum`) → nombre: hash.
+Map<String, String> parseSha256Sums(String text) => {
+      for (final m in RegExp(r'^([0-9a-fA-F]{64})\s+\*?(\S+)\s*$', multiLine: true).allMatches(text)) m.group(2)!: m.group(1)!.toLowerCase(),
+    };
+
+/// SHA-256 de un fichero, en hexadecimal.
+Future<String> sha256OfFile(File f) async {
+  final d = SHA256Digest();
+  await for (final chunk in f.openRead()) {
+    final b = chunk is Uint8List ? chunk : Uint8List.fromList(chunk);
+    d.update(b, 0, b.length);
+  }
+  final out = Uint8List(d.digestSize);
+  d.doFinal(out, 0);
+  return out.map((x) => x.toRadixString(16).padLeft(2, '0')).join();
+}
+
+/// La descarga no coincide con lo publicado (tamaño o SHA-256): no se instala.
+class UpdateIntegrityException implements Exception {
+  final String reason;
+  const UpdateIntegrityException(this.reason);
+  @override
+  String toString() => 'UpdateIntegrityException($reason)';
 }
 
 /// Compara versiones «1.2.3» (y «1.2.3+4»): negativo si a < b.
@@ -123,8 +167,27 @@ class Updates {
   /// «Ahora no»: no volver a avisar de esta versión (sí de la siguiente).
   Future<void> skip(String version) => repo.setPref('updateSkip', version);
 
-  /// Descarga la APK en [dir] avisando del progreso (0-1). Comprueba el tamaño. Devuelve el fichero.
-  static Future<File> download(({String name, String url, int size}) apk, Directory dir, {void Function(double)? onProgress}) async {
+  /// SHA-256 esperado de [apk]: el que da GitHub o, si no, el de «SHA256SUMS.txt» de la versión.
+  static Future<String?> expectedSha256(AppRelease r, Apk apk) async {
+    if (apk.sha256 != null) return apk.sha256;
+    if (r.sumsUrl == null) return null;
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 12);
+    try {
+      final req = await client.getUrl(Uri.parse(r.sumsUrl!));
+      req.headers.set(HttpHeaders.userAgentHeader, 'TupuCash');
+      final res = await req.close().timeout(const Duration(seconds: 15));
+      if (res.statusCode != 200) return null;
+      return parseSha256Sums(await res.transform(utf8.decoder).join())[apk.name];
+    } catch (_) {
+      return null;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// Descarga la APK en [dir] avisando del progreso (0-1) y comprueba tamaño y SHA-256 ([sha256], si se conoce).
+  /// Si no coincide, borra el fichero y lanza [UpdateIntegrityException].
+  static Future<File> download(Apk apk, Directory dir, {String? sha256, void Function(double)? onProgress}) async {
     await dir.create(recursive: true);
     final file = File('${dir.path}/${apk.name}');
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
@@ -142,7 +205,15 @@ class Updates {
         if (total > 0) onProgress?.call(got / total);
       }
       await sink.close();
-      if (apk.size > 0 && await file.length() != apk.size) throw const FileSystemException('descarga incompleta');
+      if (apk.size > 0 && await file.length() != apk.size) {
+        await file.delete();
+        throw const UpdateIntegrityException('size');
+      }
+      final want = sha256 ?? apk.sha256;
+      if (want != null && await sha256OfFile(file) != want.toLowerCase()) {
+        await file.delete();
+        throw const UpdateIntegrityException('sha256');
+      }
       return file;
     } finally {
       client.close(force: true);

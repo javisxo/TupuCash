@@ -7,13 +7,15 @@ Tus datos se guardan en tu móvil, no en la nube de nadie.</p>
 
 <p align="center"><a href="../../releases/latest"><b>⬇ Descargar la última versión</b></a></p>
 
+<p align="center"><a href="../../actions/workflows/build.yml"><img src="../../actions/workflows/build.yml/badge.svg" alt="Compilar y probar"></a></p>
+
 ---
 
 ## Estado
 
 | Parte | Estado |
 |---|---|
-| **App Android** | ✅ Disponible (0.8.7) |
+| **App Android** | ✅ Disponible (0.8.8) |
 | **Servidor autoalojable** (sincronizar entre móviles y compartir huchas) | 🚧 En desarrollo |
 | **Cliente web** | 🚧 En desarrollo |
 
@@ -67,7 +69,7 @@ Con datos de demostración.
 
 **Tus datos**
 - Importa desde **Money Pro, Monefy, Bluecoins, Firefly III** o extractos del banco (**CSV, OFX, QIF**).
-- Copia de seguridad automática en el móvil y en Google Drive (o donde elijas), y exportación completa.
+- Copia de seguridad automática en el móvil y en Google Drive (o donde elijas); exportar e importar tus datos con sus ajustes.
 - Bloqueo con PIN o huella y modo privado para ocultar los importes.
 
 **Cómoda de usar**
@@ -80,6 +82,8 @@ Con datos de demostración.
    - `TupuCash-<versión>-universal.apk` → si la anterior no se instala.
 2. Ábrela en el móvil y permite instalar desde tu navegador o gestor de archivos.
 
+Para comprobar que la APK es auténtica, mira [Seguridad](#seguridad).
+
 **Actualizar:** la propia app avisa cuando hay una versión nueva y la instala encima, sin perder datos.
 Se configura en *Más → Ajustes → Actualizaciones* (al abrirla, cada día, semana, mes o solo a mano).
 La comprobación solo consulta la lista pública de versiones de este repositorio.
@@ -89,6 +93,47 @@ La comprobación solo consulta la lista pública de versiones de este repositori
 - Sin registro, sin anuncios y sin estadísticas de uso.
 - Todo se guarda en el móvil. La app solo se conecta a internet para los precios de fondos y cripto (Yahoo Finance
   y CoinGecko), los tipos de cambio y, si lo tienes activado, para comprobar si hay versión nueva.
+
+## Seguridad
+
+**Las versiones publicadas van firmadas con la clave del proyecto** (no con una de depuración). Huella SHA-256 del
+certificado:
+
+```
+86:F5:C0:85:10:63:3D:A2:B7:4F:03:63:5F:6D:8C:7B:D7:75:9B:DE:99:D9:41:5D:4F:3D:07:EC:29:38:8A:E7
+```
+
+Puedes comprobarlo con `apksigner verify --print-certs TupuCash-<versión>-arm64.apk` (de las Android build-tools):
+debe salir esa huella. Android solo instala una actualización si va firmada con la misma clave que la app que ya
+tienes, así que nadie puede colarte otra app como si fuera una actualización.
+
+**Cada versión publica el SHA-256 de sus APK** (en `SHA256SUMS.txt` y en GitHub). Al actualizarse desde la app, se
+comprueba antes de instalar: si lo descargado no coincide exactamente, se borra y no se instala. A mano:
+`sha256sum TupuCash-<versión>-arm64.apk`.
+
+**El código se compila y se prueba en público** con [GitHub Actions](../../actions/workflows/build.yml) en cada
+versión: puedes ver que este código compila, pasa los tests y descargar la APK resultante. Esa APK va firmada con una
+clave de depuración, así que no es idéntica a la oficial; si prefieres no fiarte de nadie, compílala tú (abajo).
+
+**Conexiones a internet** (solo estas):
+
+| Para qué | Servidor |
+|---|---|
+| Precios de fondos, ETF, acciones y tipos de cambio | Yahoo Finance |
+| Precios de cripto | CoinGecko |
+| Comprobar si hay versión nueva (configurable o desactivable) | GitHub (lista pública de versiones de este repositorio) |
+
+Ninguna lleva datos tuyos: solo se pide el precio de lo que sigues o la última versión publicada.
+
+**Permisos de Android:**
+
+| Permiso | Para qué |
+|---|---|
+| Internet | Las conexiones de arriba |
+| Notificaciones, alarmas exactas, iniciar al arrancar | Avisos de recibos y cobros a su hora, también tras reiniciar el móvil |
+| Huella / biometría | Desbloquear la app (si activas el bloqueo) |
+| Instalar aplicaciones | Instalar las actualizaciones que descarga la propia app (Android lo pregunta la primera vez) |
+| Estado de la red, segundo plano, vibración | Los añaden las librerías de notificaciones; no se usan para nada más |
 
 ## Compilar
 

@@ -7,6 +7,7 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
 import '../core/ids.dart';
+import 'backup.dart' show isPortableSetting;
 import 'db.dart';
 import 'repository.dart';
 
@@ -81,11 +82,12 @@ Future<Uint8List> toPdf({
 }
 
 /// Exportación completa para migrar (a un servidor u otra app): un .zip con `data.json` (todas las tablas, fila a fila,
-/// con los nombres de columna de la base de datos) y la carpeta `attachments/` con las fotos. Los ajustes del móvil no.
+/// con los nombres de columna de la base de datos), `settings.json` (los ajustes que viajan) y la carpeta
+/// `attachments/` con las fotos.
 Future<File> exportAll(AppDatabase db, Directory outDir, {Directory? attachmentsBase, DateTime? now}) async {
   final tables = <String, List<Map<String, Object?>>>{};
   for (final t in db.allTables) {
-    if (t.actualTableName == 'prefs') continue;
+    if (t.actualTableName == 'prefs') continue; // los ajustes van aparte, solo los que viajan (settings.json)
     final rows = await db.customSelect('SELECT * FROM "${t.actualTableName}"').get();
     tables[t.actualTableName] = [for (final r in rows) r.data];
   }
@@ -96,7 +98,13 @@ Future<File> exportAll(AppDatabase db, Directory outDir, {Directory? attachments
     'exportedAt': (now ?? DateTime.now()).toUtc().toIso8601String(),
     'tables': tables,
   });
-  final archive = Archive()..addFile(ArchiveFile.string('data.json', data));
+  final prefs = {
+    for (final r in await db.customSelect('SELECT key, value FROM prefs').get())
+      if (isPortableSetting(r.read<String>('key'))) r.read<String>('key'): r.read<String>('value'),
+  };
+  final archive = Archive()
+    ..addFile(ArchiveFile.string('data.json', data))
+    ..addFile(ArchiveFile.string('settings.json', const JsonEncoder.withIndent('  ').convert(prefs)));
   final dir = attachmentsBase == null ? null : Directory('${attachmentsBase.path}/attachments');
   if (dir != null && await dir.exists()) {
     await for (final f in dir.list()) {

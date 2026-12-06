@@ -56,6 +56,8 @@ void main() {
     final dir = await Directory.systemTemp.createTemp('exp');
     final img = File('${dir.path}/t.jpg')..writeAsBytesSync([9, 9, 9]);
     await repo.addAttachment(jar, views.first.txn.id, img, dir);
+    await repo.setPref('theme', 'light');
+    await repo.setPref('lockPin', 'secreto');
     final zip = await exportAll(db, dir, attachmentsBase: dir, now: DateTime(2026, 12, 6));
     expect(zip.path.endsWith('TupuCash-export-2026-12-06.zip'), isTrue);
     final archive = ZipDecoder().decodeBytes(zip.readAsBytesSync());
@@ -63,7 +65,10 @@ void main() {
     expect(data['format'], 'tupucash-export');
     final tables = data['tables'] as Map<String, dynamic>;
     expect((tables['transactions'] as List).length, greaterThanOrEqualTo(2));
-    expect(tables.containsKey('prefs'), isFalse, reason: 'los ajustes del móvil no');
+    expect(tables.containsKey('prefs'), isFalse, reason: 'los ajustes van aparte');
+    final settings = jsonDecode(utf8.decode(archive.findFile('settings.json')!.content)) as Map<String, dynamic>;
+    expect(settings['theme'], 'light');
+    expect(settings.containsKey('lockPin'), isFalse, reason: 'el PIN no se exporta');
     expect(archive.files.where((f) => f.name.startsWith('attachments/')).length, 1);
     await dir.delete(recursive: true);
   });

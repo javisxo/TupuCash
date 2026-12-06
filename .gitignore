@@ -15,3 +15,8 @@ pubspec_overrides.yaml
 .idea/
 .vscode/
 *.iml
+
+# Secretos: nunca al repo
+*token*
+*.jks
+key.properties

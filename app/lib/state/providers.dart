@@ -92,6 +92,25 @@ class SettingsNotifier extends Notifier<AppSettings> {
     await _repo.setPref('todaySummary', v ? '1' : '0');
   }
 
+  /// Tras recuperar una copia con sus ajustes: se vuelven a leer (tema, idioma, modos…) y se aplican ya.
+  Future<void> reloadFromPrefs() async {
+    final p = await _repo.readPrefs();
+    final jars = await _repo.watchJars().first;
+    final jar = jars.where((j) => j.id == p['jar']).firstOrNull ?? jars.where((j) => j.id == state.jarId).firstOrNull ?? jars.firstOrNull;
+    final color = jar == null ? null : await _repo.jarColor(jar.id);
+    final privacy = p['privacy'] == '1';
+    Money.hidden = privacy;
+    state = state.copyWith(
+      jarId: jar?.id,
+      accent: color == null ? state.accent : jarAccentKeyOf(color),
+      theme: p['theme'] ?? state.theme,
+      locale: p['locale'] ?? state.locale,
+      todaySummary: p['todaySummary'] == '1',
+      privacy: privacy,
+      simple: p['simple'] == '1',
+    );
+  }
+
   /// Cambiar de hucha también cambia el acento de la app al color de esa hucha.
   Future<void> setJar(String v) async {
     final color = await _repo.jarColor(v);

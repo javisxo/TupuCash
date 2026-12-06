@@ -15,6 +15,16 @@ class BackupException implements Exception {
   String toString() => 'BackupException($kind)';
 }
 
+/// Ajustes que viajan con la copia (tema, idioma, avisos, copias automáticas, plantillas de CSV…). No viajan los del
+/// propio móvil: PIN y huella (para no quedarse fuera en otro móvil), la carpeta elegida para la copia externa (el
+/// permiso es de este móvil), fechas de la última copia o comprobación, ni datos temporales.
+bool isPortableSetting(String key) =>
+    const {
+      'theme', 'locale', 'accent', 'accentPerJar', 'todaySummary', 'simple', 'privacy', 'notify', 'notifyV', 'updateEvery',
+      'autoBackupHours', 'extBackupDays', 'csvPresets', 'jar', 'tutorialDone',
+    }.contains(key) ||
+    key.startsWith('lastAccount:');
+
 /// Lo que trae una copia: versión del esquema, huchas y movimientos.
 typedef BackupInfo = ({int schema, int jars, int txns});
 
@@ -67,7 +77,8 @@ class Backup {
   }
 
   /// Sustituye todos los datos por los de la copia en [path]. [workDir]: carpeta temporal para ponerla al día.
-  Future<BackupInfo> restore(String path, Directory workDir) async {
+  /// [settings]: recuperar también los ajustes que viajan con ella ([isPortableSetting]).
+  Future<BackupInfo> restore(String path, Directory workDir, {bool settings = false}) async {
     final info = inspect(path, currentSchema: db.schemaVersion);
     // Copia aparte, puesta al día con las migraciones de esta versión.
     final work = File('${workDir.path}/restore-${DateTime.now().microsecondsSinceEpoch}.sqlite');
@@ -86,6 +97,13 @@ class Backup {
           final cols = mine.where(theirs.contains).map((c) => '"$c"').join(', ');
           await db.customStatement('DELETE FROM main."$t"');
           if (cols.isNotEmpty) await db.customStatement('INSERT INTO main."$t" ($cols) SELECT $cols FROM bk."$t"');
+        }
+        if (settings) {
+          for (final r in await db.customSelect('SELECT key, value FROM bk.prefs').get()) {
+            final k = r.read<String>('key');
+            if (!isPortableSetting(k)) continue;
+            await db.customStatement('INSERT OR REPLACE INTO main.prefs (key, value) VALUES (?, ?)', [k, r.read<String>('value')]);
+          }
         }
       });
     } finally {

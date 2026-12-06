@@ -29,6 +29,14 @@ Future<AutoBackup> autoBackupFor(Repository repo) async => AutoBackup(
       },
     );
 
+/// Hace una copia (.tupucash: todos los datos y los ajustes) y abre «Compartir» para guardarla o enviarla.
+Future<void> shareFullBackup(WidgetRef ref) async {
+  final repo = ref.read(repositoryProvider);
+  final f = await Backup(repo.db).exportTo(await getTemporaryDirectory());
+  await repo.setPref('lastBackup', dateKey(DateTime.now()));
+  await SharePlus.instance.share(ShareParams(files: [XFile(f.path, mimeType: 'application/octet-stream')], subject: f.uri.pathSegments.last));
+}
+
 /// Copia de seguridad: guardar en el móvil, compartir y recuperar.
 class BackupPage extends ConsumerStatefulWidget {
   /// Para tests: elegir el fichero a recuperar sin el selector del sistema.
@@ -109,6 +117,12 @@ class _BackupPageState extends ConsumerState<BackupPage> {
           messenger.showSnackBar(SnackBar(content: Text(e.kind == 'tooNew' ? s.backupTooNew : s.backupInvalid)));
           return;
         }
+        // Datos y ajustes (lo normal al pasar a otro móvil) o solo los datos.
+        final what = await showOptionsSheet<bool>(context, title: s.restoreWhat, options: [
+          (label: s.restoreAll, sub: s.restoreAllSub, trailing: null, value: true, selected: true),
+          (label: s.restoreDataOnly, sub: s.restoreDataOnlySub, trailing: null, value: false, selected: false),
+        ]);
+        if (what == null || !mounted) return;
         final ok = await confirmTwice(context,
             title: s.backupRestoreQ(path.split('/').last),
             body: s.backupRestoreBody,
@@ -116,10 +130,15 @@ class _BackupPageState extends ConsumerState<BackupPage> {
             body2: s.cantUndo,
             confirm2: s.backupRestoreOk);
         if (!ok) return;
-        final info = await Backup(repo.db).restore(path, await getTemporaryDirectory());
-        // La hucha en uso puede no existir en la copia: se pasa a la primera.
-        final jars = await repo.watchJars().first;
-        if (jars.isNotEmpty) await ref.read(settingsProvider.notifier).setJar(jars.first.id);
+        final info = await Backup(repo.db).restore(path, await getTemporaryDirectory(), settings: what);
+        if (what) {
+          // Con sus ajustes: tema, idioma, hucha en uso… se aplican ya.
+          await ref.read(settingsProvider.notifier).reloadFromPrefs();
+        } else {
+          // La hucha en uso puede no existir en la copia: se pasa a la primera.
+          final jars = await repo.watchJars().first;
+          if (jars.isNotEmpty) await ref.read(settingsProvider.notifier).setJar(jars.first.id);
+        }
         await repo.recurring.runAll();
         messenger.showSnackBar(SnackBar(content: Text(s.backupRestored(info.jars, info.txns))));
   }

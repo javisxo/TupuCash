@@ -47,6 +47,37 @@ void main() {
     await b.close();
   });
 
+  test('recuperar con ajustes: viajan tema, idioma, avisos…; el PIN y la carpeta de la copia externa no', () async {
+    final a = AppDatabase(NativeDatabase.memory());
+    final ra = Repository(a);
+    await ra.ensureDefaultJar('es');
+    for (final e in {'theme': 'light', 'locale': 'en', 'simple': '1', 'notify': '{"expense":{"on":false}}', 'updateEvery': 'week',
+      'lockPin': 'hash-de-a', 'lockSalt': 'sal-a', 'extBackupUri': 'content://a', 'lastAutoBackup': '1'}.entries) {
+      await ra.setPref(e.key, e.value);
+    }
+    final file = await Backup(a).exportTo(dir, now: DateTime(2026, 12, 6));
+    await a.close();
+
+    final b = AppDatabase(NativeDatabase.memory());
+    final rb = Repository(b);
+    await rb.ensureDefaultJar('es');
+    await rb.setPref('theme', 'dark');
+    await rb.setPref('lockPin', 'hash-de-b');
+    await rb.setPref('extBackupUri', 'content://b');
+    // Solo datos: los ajustes de B no cambian.
+    await Backup(b).restore(file.path, dir);
+    expect((await rb.readPrefs())['theme'], 'dark');
+    // Datos y ajustes.
+    await Backup(b).restore(file.path, dir, settings: true);
+    final p = await rb.readPrefs();
+    expect((p['theme'], p['locale'], p['simple'], p['updateEvery']), ('light', 'en', '1', 'week'));
+    expect(p['notify'], contains('"on":false'));
+    expect(p['lockPin'], 'hash-de-b', reason: 'el PIN no viaja: no te quedas fuera en otro móvil');
+    expect(p['extBackupUri'], 'content://b', reason: 'el permiso de la carpeta es de este móvil');
+    expect(p.containsKey('lastAutoBackup'), isFalse);
+    await b.close();
+  });
+
   test('una copia de una versión anterior se pone al día al recuperarla', () async {
     final path = '${dir.path}/vieja.sqlite';
     final old = AppDatabase(NativeDatabase(File(path)));

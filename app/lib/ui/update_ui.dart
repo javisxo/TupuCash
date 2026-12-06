@@ -76,13 +76,17 @@ class _UpdateSheetState extends State<_UpdateSheet> {
       final apk = widget.release.apkFor(abis);
       if (apk == null) throw StateError('sin APK');
       final dir = Directory('${(await getTemporaryDirectory()).path}/updates');
-      final file = await Updates.download(apk, dir, onProgress: (p) {
+      // Se comprueba que lo descargado es exactamente lo publicado (SHA-256) antes de instalarlo.
+      final sha = await Updates.expectedSha256(widget.release, apk);
+      final file = await Updates.download(apk, dir, sha256: sha, onProgress: (p) {
         if (mounted) setState(() => progress = p);
       });
       if (!mounted) return;
       setState(() => message = s.updateInstalling);
       final r = await _channel.invokeMethod<String>('install', {'path': file.path});
       if (mounted && r == 'permission') setState(() => message = s.updateNeedsPermission);
+    } on UpdateIntegrityException {
+      if (mounted) setState(() => message = s.updateCorrupt);
     } catch (_) {
       if (mounted) setState(() => message = s.updateFailed);
     } finally {
@@ -110,8 +114,11 @@ class _UpdateSheetState extends State<_UpdateSheet> {
             Text('${s.currentVersion(appVersion)} · ${s.updateDataSafe}', style: T.tx(13, FontWeight.w500, T.textDim)),
             const SizedBox(height: 12),
             if (r.notes.trim().isNotEmpty) ...[
-              Text(s.whatsNew, style: T.tx(14, FontWeight.w800, T.text)),
-              const SizedBox(height: 6),
+              // Las notas suelen empezar con su propio título («Novedades»): solo se pone si no lo traen.
+              if (!r.notes.trimLeft().startsWith('#')) ...[
+                Text(s.whatsNew, style: T.tx(14, FontWeight.w800, T.text)),
+                const SizedBox(height: 6),
+              ],
               Flexible(
                 child: SingleChildScrollView(
                   child: Text(_plain(r.notes), style: T.tx(13.5, FontWeight.w500, T.textDim).copyWith(height: 1.45)),
