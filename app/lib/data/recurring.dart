@@ -1,0 +1,276 @@
+import 'dart:math' as math;
+
+import 'package:drift/drift.dart';
+
+import '../core/ids.dart';
+import 'db.dart';
+
+/// Fechas de un programado: inicio + n·intervalo, sin pasarse del fin de mes (31 → 30/28).
+List<String> occurrences({
+  required String start,
+  required String freq,
+  required int interval,
+  String? afterExclusive,
+  required String until,
+  String? end,
+}) {
+  final s = parseDateKey(start);
+  final out = <String>[];
+  // Un intervalo 0 o negativo (dato raro, p. ej. importado) repetiría la misma fecha: se toma como 1.
+  if (interval < 1) interval = 1;
+  // Empezar cerca de [afterExclusive] (un diario de hace muchos años no debe agotar el límite de vueltas).
+  var n0 = 0;
+  if (afterExclusive != null && afterExclusive.compareTo(start) > 0) {
+    final a = parseDateKey(afterExclusive);
+    final step = switch (freq) {
+      'day' => a.difference(s).inDays ~/ interval,
+      'week' => a.difference(s).inDays ~/ (7 * interval),
+      'year' => (a.year - s.year) ~/ interval,
+      _ => ((a.year - s.year) * 12 + a.month - s.month) ~/ interval,
+    };
+    n0 = math.max(0, step - 1);
+  }
+  for (var n = n0; n < n0 + 5000; n++) {
+    final d = switch (freq) {
+      'day' => DateTime(s.year, s.month, s.day + n * interval),
+      'week' => DateTime(s.year, s.month, s.day + 7 * n * interval),
+      'year' => _addMonths(s, 12 * n * interval),
+      _ => _addMonths(s, n * interval),
+    };
+    final k = dateKey(d);
+    if (k.compareTo(until) > 0 || (end != null && k.compareTo(end) > 0)) break;
+    if (afterExclusive == null || k.compareTo(afterExclusive) > 0) out.add(k);
+  }
+  return out;
+}
+
+DateTime _addMonths(DateTime d, int months) {
+  final y = d.year + ((d.month - 1 + months) ~/ 12);
+  final m = (d.month - 1 + months) % 12 + 1;
+  final last = DateTime(y, m + 1, 0).day;
+  return DateTime(y, m, math.min(d.day, last));
+}
+
+/// Fechas de pago de una cuenta remunerada en (after, until].
+List<String> payDates({required String frequency, required int payDay, required String after, required String until}) {
+  final a = parseDateKey(after);
+  final u = parseDateKey(until);
+  final out = <String>[];
+  var d = addDays(a, 1);
+  while (!d.isAfter(u)) {
+    final ok = switch (frequency) {
+      'daily' => true,
+      'weekly' => d.weekday == payDay,
+      'quarterly' => d.day == math.min(payDay, DateTime(d.year, d.month + 1, 0).day) && (d.month - 1) % 3 == 0,
+      'yearly' => d.day == math.min(payDay, DateTime(d.year, d.month + 1, 0).day) && d.month == 1,
+      _ => d.day == math.min(payDay, DateTime(d.year, d.month + 1, 0).day),
+    };
+    if (ok) out.add(dateKey(d));
+    d = addDays(d, 1);
+  }
+  return out;
+}
+
+int periodsPerYear(String frequency) => switch (frequency) {
+      'daily' => 365,
+      'weekly' => 52,
+      'quarterly' => 4,
+      'yearly' => 1,
+      _ => 12,
+    };
+
+/// Tasa de un periodo a partir de la regla.
+double periodRate(InterestRule r) {
+  final rate = (double.tryParse(r.rate.replaceAll(',', '.')) ?? 0) / 100;
+  if (r.rateType == 'period') return rate;
+  final n = periodsPerYear(r.frequency);
+  return r.compound ? math.pow(1 + rate, 1 / n) - 1 : rate / n;
+}
+
+/// Genera ocurrencias de programados e intereses de cuentas remuneradas. Idempotente: los IDs son
+/// deterministas, así que repetirlo (o hacerlo en dos dispositivos) nunca duplica nada.
+class Recurring {
+  final AppDatabase db;
+  Recurring(this.db);
+
+  Future<void> runAll({DateTime? now, int horizonDays = 60}) async {
+    final today = dateKey(now ?? DateTime.now());
+    final horizon = dateKey(addDays(now ?? DateTime.now(), horizonDays));
+    await materializeSchedules(today: today, horizon: horizon);
+    await accrueInterest(today: today);
+  }
+
+  // ───────────────────────── Programados ─────────────────────────
+
+  Future<void> materializeSchedules({required String today, required String horizon}) async {
+    final list = await (db.select(db.schedules)..where((x) => x.deletedAt.isNull())).get();
+    final now = nowMs();
+    for (final sc in list) {
+      final dates = occurrences(
+        start: sc.startDate, freq: sc.freq, interval: sc.interval,
+        afterExclusive: sc.lastGenerated, until: horizon, end: sc.endDate,
+      );
+      if (dates.isEmpty) continue;
+      await db.transaction(() async {
+        for (final d in dates) {
+          final txnId = deterministicId('schedule:${sc.id}', d);
+          final paid = sc.autoPost && d.compareTo(today) <= 0;
+          await db.into(db.txns).insert(
+                TxnsCompanion.insert(
+                  id: txnId, createdAt: now, updatedAt: now, jarId: sc.jarId, date: d, kind: sc.kind,
+                  note: Value(sc.note), status: Value(paid ? 'paid' : 'planned'),
+                  scheduleId: Value(sc.id), occurrenceDate: Value(d),
+                ),
+                mode: InsertMode.insertOrIgnore,
+              );
+          for (final l in await _scheduleLines(sc, txnId, now)) {
+            await db.into(db.txnLines).insert(l, mode: InsertMode.insertOrIgnore);
+          }
+        }
+        await (db.update(db.schedules)..where((x) => x.id.equals(sc.id)))
+            .write(SchedulesCompanion(lastGenerated: Value(dates.last), updatedAt: Value(now)));
+      });
+    }
+    // Las automáticas cuya fecha ya llegó pasan a pagadas.
+    await db.customUpdate(
+      '''
+      UPDATE transactions SET status = 'paid', updated_at = ?
+      WHERE status = 'planned' AND deleted_at IS NULL AND date <= ?
+        AND schedule_id IN (SELECT id FROM schedules WHERE auto_post = 1 AND deleted_at IS NULL)
+      ''',
+      variables: [Variable.withInt(now), Variable.withString(today)],
+      updates: {db.txns},
+    );
+  }
+
+  Future<List<TxnLinesCompanion>> _scheduleLines(Schedule sc, String txnId, int now) async {
+    final acc = await (db.select(db.accounts)..where((a) => a.id.equals(sc.accountId))).getSingleOrNull();
+    if (acc == null) return const [];
+    TxnLinesCompanion line(int i, {String? account, String? category, required int amount, required String currency, required int base}) =>
+        TxnLinesCompanion.insert(
+          id: deterministicId(txnId, 'l$i'), createdAt: now, updatedAt: now, jarId: sc.jarId, transactionId: txnId,
+          accountId: Value(account), categoryId: Value(category), amountMinor: amount, currency: Value(currency),
+          baseMinor: base, sort: Value(i),
+        );
+    switch (sc.kind) {
+      case 'transfer':
+        final to = await (db.select(db.accounts)..where((a) => a.id.equals(sc.toAccountId ?? ''))).getSingleOrNull();
+        if (to == null) return const [];
+        return [
+          line(0, account: acc.id, amount: -sc.amountMinor, currency: acc.currency, base: -sc.amountMinor),
+          line(1, account: to.id, amount: sc.toAmountMinor ?? sc.amountMinor, currency: to.currency, base: sc.amountMinor),
+        ];
+      default:
+        if (sc.categoryId == null) return const [];
+        final sign = sc.kind == 'expense' ? -1 : 1;
+        return [
+          line(0, account: acc.id, amount: sign * sc.amountMinor, currency: acc.currency, base: sign * sc.amountMinor),
+          line(1, category: sc.categoryId, amount: -sign * sc.amountMinor, currency: acc.currency, base: -sign * sc.amountMinor),
+        ];
+    }
+  }
+
+  // ───────────────────────── Intereses ─────────────────────────
+
+  Future<void> accrueInterest({required String today}) async {
+    final rules = await (db.select(db.interestRules)
+          ..where((r) => r.deletedAt.isNull())
+          ..orderBy([(r) => OrderingTerm.asc(r.validFrom)]))
+        .get();
+    // Una regla vigente por cuenta: la de validFrom más reciente.
+    final byAccount = <String, InterestRule>{};
+    for (final r in rules) {
+      byAccount[r.accountId] = r;
+    }
+    for (final r in byAccount.values) {
+      final acc = await (db.select(db.accounts)..where((a) => a.id.equals(r.accountId) & a.deletedAt.isNull())).getSingleOrNull();
+      if (acc == null) continue;
+      final from = r.lastPaid ?? r.validFrom;
+      final dates = payDates(frequency: r.frequency, payDay: r.payDay, after: from, until: today);
+      var prev = from;
+      for (final d in dates) {
+        await _accrueOne(r, acc, prev, d);
+        prev = d;
+      }
+      if (dates.isNotEmpty) {
+        await (db.update(db.interestRules)..where((x) => x.id.equals(r.id)))
+            .write(InterestRulesCompanion(lastPaid: Value(dates.last), updatedAt: Value(nowMs())));
+      }
+    }
+  }
+
+  /// Saldo diario de la cuenta en (from, to]: pagados + intereses pendientes si es compuesta.
+  Future<List<int>> _dailyBalances(Account acc, String from, String to, {required bool includePendingYields}) async {
+    final rows = await db.customSelect(
+      '''
+      SELECT t.date AS d, SUM(l.amount_minor) AS v FROM transaction_lines l JOIN transactions t ON t.id = l.transaction_id
+      WHERE l.account_id = ? AND l.deleted_at IS NULL AND t.deleted_at IS NULL AND t.date <= ?
+        AND (t.status = 'paid' OR (? = 1 AND t.kind = 'yield'))
+      GROUP BY t.date ORDER BY t.date
+      ''',
+      variables: [Variable.withString(acc.id), Variable.withString(to), Variable.withInt(includePendingYields ? 1 : 0)],
+    ).get();
+    final deltas = {for (final r in rows) r.read<String>('d'): r.read<int>('v')};
+    var bal = deltas.entries.where((e) => e.key.compareTo(from) <= 0).fold(0, (x, e) => x + e.value);
+    final out = <int>[];
+    var d = addDays(parseDateKey(from), 1);
+    final end = parseDateKey(to);
+    while (!d.isAfter(end)) {
+      bal += deltas[dateKey(d)] ?? 0;
+      out.add(bal);
+      d = addDays(d, 1);
+    }
+    return out;
+  }
+
+  Future<void> _accrueOne(InterestRule r, Account acc, String from, String payDate) async {
+    final txnId = deterministicId('yield:${acc.id}', payDate);
+    final exists = await (db.select(db.txns)..where((t) => t.id.equals(txnId))).getSingleOrNull();
+    if (exists != null) return;
+    final daily = await _dailyBalances(acc, from, payDate, includePendingYields: r.compound);
+    if (daily.isEmpty) return;
+    var base = r.basis == 'end' ? daily.last : (daily.reduce((a, b) => a + b) / daily.length).round();
+    if (r.capMinor != null) base = math.min(base, r.capMinor!);
+    if (base <= 0) return;
+    final gross = base * periodRate(r);
+    final wh = (double.tryParse(r.withholdingPct.replaceAll(',', '.')) ?? 0) / 100;
+    final net = (gross * (1 - wh)).round();
+    if (net <= 0) return;
+    final grossMinor = gross.round();
+    final categoryId = r.incomeCategoryId ?? await _defaultInterestCategory(acc.jarId);
+    final now = nowMs();
+    await db.transaction(() async {
+      await db.into(db.txns).insert(TxnsCompanion.insert(
+            id: txnId, createdAt: now, updatedAt: now, jarId: acc.jarId, date: payDate, kind: 'yield',
+            status: Value(r.autoConfirm ? 'paid' : 'planned'), pendingConfirmation: Value(!r.autoConfirm),
+          ));
+      final memo = wh > 0 ? 'gross=$grossMinor;withholding=${grossMinor - net}' : '';
+      await db.into(db.txnLines).insert(TxnLinesCompanion.insert(
+            id: deterministicId(txnId, 'l0'), createdAt: now, updatedAt: now, jarId: acc.jarId, transactionId: txnId,
+            accountId: Value(acc.id), amountMinor: net, currency: Value(acc.currency), baseMinor: net, memo: Value(memo),
+          ));
+      await db.into(db.txnLines).insert(TxnLinesCompanion.insert(
+            id: deterministicId(txnId, 'l1'), createdAt: now, updatedAt: now, jarId: acc.jarId, transactionId: txnId,
+            categoryId: Value(categoryId), amountMinor: -net, currency: Value(acc.currency), baseMinor: -net, sort: const Value(1),
+          ));
+    });
+  }
+
+  /// Categoría de ingreso para intereses: «Intereses › Cuentas remuneradas» o «Intereses», o la crea.
+  Future<String> _defaultInterestCategory(String jarId) async {
+    final cats = await (db.select(db.categories)
+          ..where((c) => c.jarId.equals(jarId) & c.kind.equals('income') & c.deletedAt.isNull()))
+        .get();
+    for (final name in ['Cuentas remuneradas', 'Savings interest', 'Intereses', 'Interest']) {
+      final c = cats.where((c) => c.name.toLowerCase() == name.toLowerCase()).firstOrNull;
+      if (c != null) return c.id;
+    }
+    final c = cats.where((c) => c.name.toLowerCase().contains('interes') || c.name.toLowerCase().contains('interest')).firstOrNull;
+    if (c != null) return c.id;
+    final id = newId();
+    final now = nowMs();
+    await db.into(db.categories).insert(CategoriesCompanion.insert(
+        id: id, createdAt: now, updatedAt: now, jarId: jarId, kind: 'income', name: 'Intereses', icon: const Value('savings')));
+    return id;
+  }
+}

@@ -1,0 +1,80 @@
+import 'dart:io';
+
+import 'package:drift/drift.dart' hide isNull, isNotNull;
+import 'package:drift/native.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:tupucash/data/backup.dart';
+import 'package:tupucash/data/db.dart';
+import 'package:tupucash/data/repository.dart';
+
+void main() {
+  late Directory dir;
+  setUp(() async => dir = await Directory.systemTemp.createTemp('tupucash_backup'));
+  tearDown(() => dir.delete(recursive: true));
+
+  Future<int> bankBalance(Repository repo, String jar) async =>
+      (await repo.watchAccounts(jar).first).firstWhere((b) => b.account.name == 'Banco').balanceMinor;
+
+  test('guardar y recuperar: los datos de la copia sustituyen a los actuales; los ajustes del móvil se quedan', () async {
+    // Móvil A con un gasto y un ajuste.
+    final a = AppDatabase(NativeDatabase.memory());
+    final ra = Repository(a);
+    final jarA = await ra.ensureDefaultJar('es');
+    await ra.renameJar(jarA, 'Casa');
+    final bankA = await (a.select(a.accounts)..where((x) => x.name.equals('Banco'))).getSingle();
+    final cat = await (a.select(a.categories)..where((c) => c.name.equals('Comida') & c.parentId.isNull())).getSingle();
+    await ra.addIncomeExpense(jarId: jarA, kind: 'expense', accountId: bankA.id, currency: 'EUR', split: [(cat.id, 1234)], date: '2026-12-01');
+    final file = await Backup(a).exportTo(dir, now: DateTime(2026, 12, 5));
+    expect(file.path.endsWith('TupuCash-2026-12-05.tupucash'), isTrue);
+    final info = Backup.inspect(file.path, currentSchema: a.schemaVersion);
+    expect((info.jars, info.txns), (1, 1));
+    await a.close();
+
+    // Móvil B con otros datos: tras recuperar, solo queda lo de A.
+    final b = AppDatabase(NativeDatabase.memory());
+    final rb = Repository(b);
+    final jarB = await rb.ensureDefaultJar('es');
+    await rb.setPref('theme', 'dark');
+    final watched = rb.watchJars();
+    final restored = await Backup(b).restore(file.path, dir);
+    expect(restored.txns, 1);
+    final jars = await watched.first;
+    expect(jars.map((j) => j.name), ['Casa']);
+    expect(jars.single.id, jarA);
+    expect(jars.any((j) => j.id == jarB), isFalse);
+    expect(await bankBalance(rb, jarA), -1234);
+    expect((await rb.readPrefs())['theme'], 'dark', reason: 'los ajustes de este móvil no vienen en la copia');
+    await b.close();
+  });
+
+  test('una copia de una versión anterior se pone al día al recuperarla', () async {
+    final path = '${dir.path}/vieja.sqlite';
+    final old = AppDatabase(NativeDatabase(File(path)));
+    final r = Repository(old);
+    final jar = await r.ensureDefaultJar('es');
+    await old.customStatement('ALTER TABLE accounts DROP COLUMN counterparty_id');
+    await old.customStatement('ALTER TABLE accounts DROP COLUMN due_date');
+    await old.customStatement('DROP TABLE contacts');
+    await old.customStatement('PRAGMA user_version = 7');
+    await old.close();
+
+    final b = AppDatabase(NativeDatabase.memory());
+    await Repository(b).ensureDefaultJar('es');
+    final info = await Backup(b).restore(path, dir);
+    expect(info.schema, 7);
+    final jars = await b.select(b.jars).get();
+    expect(jars.single.id, jar);
+    expect(await b.select(b.contacts).get(), isEmpty, reason: 'la tabla nueva existe y está vacía');
+    await b.close();
+  });
+
+  test('ficheros que no son copias', () async {
+    final txt = File('${dir.path}/nota.txt')..writeAsStringSync('hola');
+    expect(() => Backup.inspect(txt.path, currentSchema: 8), throwsA(isA<BackupException>().having((e) => e.kind, 'kind', 'invalid')));
+    final path = '${dir.path}/otra.sqlite';
+    final other = AppDatabase(NativeDatabase(File(path)));
+    await Repository(other).ensureDefaultJar('es');
+    await other.close();
+    expect(() => Backup.inspect(path, currentSchema: 7), throwsA(isA<BackupException>().having((e) => e.kind, 'kind', 'tooNew')));
+  });
+}

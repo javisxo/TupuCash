@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_quick_name">+ Gasto</string>
+    <string name="widget_quick_desc">Apunta un gasto en un toque</string>
+    <string name="widget_fav_name">Categorías favoritas</string>
+    <string name="widget_fav_desc">Apunta directamente en tus categorías más usadas</string>
+    <string name="widget_add">Apuntar gasto</string>
+</resources>

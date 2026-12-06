@@ -1,0 +1,101 @@
+import 'dart:io';
+
+import 'package:drift/drift.dart';
+import 'package:drift/native.dart';
+import 'package:sqlite3/sqlite3.dart';
+
+import '../core/ids.dart';
+import 'db.dart';
+
+class BackupException implements Exception {
+  /// `invalid` (no es una copia de TupuCash) | `tooNew` (de una versión más nueva de la app)
+  final String kind;
+  const BackupException(this.kind);
+  @override
+  String toString() => 'BackupException($kind)';
+}
+
+/// Lo que trae una copia: versión del esquema, huchas y movimientos.
+typedef BackupInfo = ({int schema, int jars, int txns});
+
+/// Copia de seguridad completa: la base de datos entera en un fichero `.tupucash` (SQLite).
+///
+/// - Guardar: `VACUUM INTO` hace una copia coherente aunque la app la esté usando.
+/// - Recuperar: la copia se pone al día (migraciones) en un fichero aparte y después se copian sus tablas sobre
+///   las de la app, dentro de una transacción (si algo falla, no se pierde nada). Los ajustes del móvil (`prefs`)
+///   no se tocan.
+class Backup {
+  final AppDatabase db;
+  Backup(this.db);
+
+  static const extension = 'tupucash';
+
+  static String fileName(DateTime now) => 'TupuCash-${dateKey(now)}.$extension';
+
+  /// Escribe la copia en [dir] y devuelve el fichero.
+  Future<File> exportTo(Directory dir, {DateTime? now}) async {
+    final f = File('${dir.path}/${fileName(now ?? DateTime.now())}');
+    if (await f.exists()) await f.delete();
+    await db.customStatement('VACUUM INTO ?', [f.path]);
+    return f;
+  }
+
+  /// Comprueba que el fichero es una copia de TupuCash que esta versión puede leer.
+  static BackupInfo inspect(String path, {required int currentSchema}) {
+    final Database raw;
+    try {
+      raw = sqlite3.open(path, mode: OpenMode.readOnly);
+    } catch (_) {
+      throw const BackupException('invalid');
+    }
+    try {
+      final tables = raw.select("SELECT name FROM sqlite_master WHERE type = 'table'").map((r) => r['name'] as String).toSet();
+      if (!tables.containsAll({'jars', 'accounts', 'transactions', 'transaction_lines', 'categories'})) {
+        throw const BackupException('invalid');
+      }
+      final schema = raw.select('PRAGMA user_version').first.values.first as int;
+      if (schema > currentSchema) throw const BackupException('tooNew');
+      final jars = raw.select('SELECT COUNT(*) AS n FROM jars WHERE deleted_at IS NULL').first['n'] as int;
+      final txns = raw.select("SELECT COUNT(*) AS n FROM transactions WHERE deleted_at IS NULL AND kind NOT IN ('opening', 'revaluation')")
+          .first['n'] as int;
+      return (schema: schema, jars: jars, txns: txns);
+    } on SqliteException {
+      throw const BackupException('invalid');
+    } finally {
+      raw.close();
+    }
+  }
+
+  /// Sustituye todos los datos por los de la copia en [path]. [workDir]: carpeta temporal para ponerla al día.
+  Future<BackupInfo> restore(String path, Directory workDir) async {
+    final info = inspect(path, currentSchema: db.schemaVersion);
+    // Copia aparte, puesta al día con las migraciones de esta versión.
+    final work = File('${workDir.path}/restore-${DateTime.now().microsecondsSinceEpoch}.sqlite');
+    await File(path).copy(work.path);
+    final upgraded = AppDatabase(NativeDatabase(work));
+    await upgraded.customSelect('SELECT 1').get(); // abre y migra
+    await upgraded.close();
+
+    final tables = [for (final t in db.allTables) t.actualTableName]..remove('prefs');
+    await db.customStatement('ATTACH DATABASE ? AS bk', [work.path]);
+    try {
+      await db.transaction(() async {
+        for (final t in tables) {
+          final mine = await _columns('main', t);
+          final theirs = (await _columns('bk', t)).toSet();
+          final cols = mine.where(theirs.contains).map((c) => '"$c"').join(', ');
+          await db.customStatement('DELETE FROM main."$t"');
+          if (cols.isNotEmpty) await db.customStatement('INSERT INTO main."$t" ($cols) SELECT $cols FROM bk."$t"');
+        }
+      });
+    } finally {
+      await db.customStatement('DETACH DATABASE bk');
+      if (await work.exists()) await work.delete();
+    }
+    db.notifyUpdates({for (final t in db.allTables) TableUpdate.onTable(t)});
+    return info;
+  }
+
+  Future<List<String>> _columns(String schema, String table) async =>
+      (await db.customSelect('PRAGMA $schema.table_info("$table")').get()).map((r) => r.read<String>('name')).toList();
+}

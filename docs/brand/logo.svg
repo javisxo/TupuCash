@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-label="TupuCash">
+  <!-- Logo TupuCash: moneda menta en dos tonos con una T recortada (diseño n.º 30) -->
+  <defs>
+    <mask id="t"><rect width="512" height="512" fill="#fff"/><path d="M190 210 H322 M256 210 V326" stroke="#000" stroke-width="46" stroke-linecap="round"/></mask>
+    <clipPath id="c"><circle cx="256" cy="256" r="176"/></clipPath>
+  </defs>
+  <rect width="512" height="512" rx="115" fill="#161A20"/>
+  <g mask="url(#t)" clip-path="url(#c)">
+    <rect width="512" height="512" fill="#5BD6A0"/>
+    <path d="M512 0 V512 H0 Z" fill="#3FBF89"/>
+  </g>
+</svg>

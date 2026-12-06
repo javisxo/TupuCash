@@ -1,0 +1,17 @@
+# Datos reales: nunca al repo
+*.back
+*.sqlite
+*.db
+.env
+
+# Flutter / Dart
+.dart_tool/
+build/
+.flutter-plugins*
+.packages
+pubspec_overrides.yaml
+
+# IDE
+.idea/
+.vscode/
+*.iml

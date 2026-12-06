@@ -1,0 +1,160 @@
+import 'package:drift/drift.dart' hide isNull, isNotNull;
+import 'package:drift/native.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:tupucash/core/ids.dart';
+import 'package:tupucash/data/db.dart';
+import 'package:tupucash/data/recurring.dart';
+import 'package:tupucash/data/repository.dart';
+
+void main() {
+  group('fechas', () {
+    test('mensual respeta el fin de mes', () {
+      expect(occurrences(start: '2026-01-31', freq: 'month', interval: 1, until: '2026-04-30'),
+          ['2026-01-31', '2026-02-28', '2026-03-31', '2026-04-30']);
+    });
+    test('semanal, cada 2, con fin y después de una fecha', () {
+      expect(occurrences(start: '2026-12-07', freq: 'week', interval: 2, afterExclusive: '2026-12-07', until: '2027-02-01', end: '2027-01-10'),
+          ['2026-12-21', '2027-01-04']);
+    });
+    test('días de pago semanales en lunes', () {
+      expect(payDates(frequency: 'weekly', payDay: 1, after: '2026-11-30', until: '2026-12-21'), ['2026-12-07', '2026-12-14', '2026-12-21']);
+    });
+    test('día de pago 31 en meses cortos', () {
+      expect(payDates(frequency: 'monthly', payDay: 31, after: '2027-01-31', until: '2027-03-31'), ['2027-02-28', '2027-03-31']);
+    });
+  });
+
+  late AppDatabase db;
+  late Repository repo;
+  late String jar;
+  late Account bank;
+  late Category gym;
+
+  setUp(() async {
+    db = AppDatabase(NativeDatabase.memory());
+    repo = Repository(db);
+    jar = await repo.ensureDefaultJar('es');
+    bank = await (db.select(db.accounts)..where((a) => a.name.equals('Banco'))).getSingle();
+    gym = await (db.select(db.categories)..where((c) => c.name.equals('Gimnasio'))).getSingle();
+  });
+  tearDown(() => db.close());
+
+  Future<List<Txn>> txns() => (db.select(db.txns)..where((t) => t.deletedAt.isNull() & t.kind.equals('opening').not())
+        ..orderBy([(t) => OrderingTerm.asc(t.date)]))
+      .get();
+
+  test('programado mensual: pasadas pagadas, futuras planificadas, sin duplicar', () async {
+    final today = DateTime.now();
+    final start = dateKey(DateTime(today.year, today.month - 2, 1));
+    await repo.createSchedule(jarId: jar, kind: 'expense', accountId: bank.id, categoryId: gym.id, amountMinor: 4500, startDate: start);
+    await repo.recurring.runAll(); // otra vez: no duplica
+    final all = await txns();
+    final past = all.where((t) => t.date.compareTo(dateKey(today)) <= 0);
+    expect(past.length, 3);
+    expect(past.every((t) => t.status == 'paid'), isTrue);
+    expect(all.where((t) => t.date.compareTo(dateKey(today)) > 0).every((t) => t.status == 'planned'), isTrue);
+    expect(all.length, lessThanOrEqualTo(6), reason: 'horizonte de 60 días');
+    final bal = (await repo.watchAccounts(jar).first).firstWhere((b) => b.account.id == bank.id).balanceMinor;
+    expect(bal, -3 * 4500);
+  });
+
+  test('programado manual: queda pendiente y se puede marcar pagado', () async {
+    final yesterday = dateKey(DateTime.now().subtract(const Duration(days: 1)));
+    await repo.createSchedule(jarId: jar, kind: 'expense', accountId: bank.id, categoryId: gym.id, amountMinor: 3000,
+        startDate: yesterday, autoPost: false);
+    final pending = await repo.watchPending(jar).first;
+    expect(pending.length, 1);
+    await repo.markPaid(pending.first.txn.id);
+    expect(await repo.watchPending(jar).first, isEmpty);
+  });
+
+  test('borrar un programado quita solo las futuras sin pagar', () async {
+    final today = DateTime.now();
+    final id = await repo.createSchedule(jarId: jar, kind: 'expense', accountId: bank.id, categoryId: gym.id, amountMinor: 1000,
+        startDate: dateKey(DateTime(today.year, today.month - 1, today.day)));
+    await repo.deleteSchedule(id);
+    final all = await txns();
+    expect(all.every((t) => t.date.compareTo(dateKey(today)) <= 0), isTrue);
+    expect(all.length, 2);
+  });
+
+  test('importe del programado cambiado: las futuras se regeneran con el nuevo', () async {
+    final today = DateTime.now();
+    final id = await repo.createSchedule(jarId: jar, kind: 'expense', accountId: bank.id, categoryId: gym.id, amountMinor: 1000,
+        startDate: dateKey(DateTime(today.year, today.month - 1, today.day)));
+    await repo.updateSchedule(id, amountMinor: 2000);
+    final views = await repo.watchTxns(jar, '2000-01-01', '2100-01-01').first;
+    final future = views.where((v) => v.txn.date.compareTo(dateKey(today)) > 0);
+    expect(future, isNotEmpty);
+    expect(future.every((v) => v.displayMinor == -2000), isTrue);
+    expect(views.where((v) => v.txn.date.compareTo(dateKey(today)) <= 0).every((v) => v.displayMinor == -1000), isTrue);
+  });
+
+  group('intereses', () {
+    Future<Account> wallet(int openingMinor, {String date = '2026-11-01'}) async {
+      final id = await repo.createAccount(jarId: jar, name: 'Wirex', group: 'crypto', currency: 'EUR', locale: 'es');
+      await repo.adjustOpening(jarId: jar, accountId: id, diff: openingMinor, currency: 'EUR');
+      await db.customStatement("UPDATE transactions SET date = '$date' WHERE kind = 'opening'");
+      return (db.select(db.accounts)..where((a) => a.id.equals(id))).getSingle();
+    }
+
+    Future<void> rule(Account a, {required String rate, String type = 'period', String freq = 'weekly', int day = 1,
+        bool compound = true, String basis = 'end', String wh = '0', String lastPaid = '2026-11-30', bool auto = false}) async {
+      final now = nowMs();
+      await db.into(db.interestRules).insert(InterestRulesCompanion.insert(
+          id: newId(), createdAt: now, updatedAt: now, jarId: jar, accountId: a.id, validFrom: lastPaid, rate: rate,
+          rateType: Value(type), frequency: Value(freq), payDay: Value(day), compound: Value(compound), basis: Value(basis),
+          withholdingPct: Value(wh), lastPaid: Value(lastPaid), autoConfirm: Value(auto)));
+    }
+
+    Future<List<Txn>> yields() => (db.select(db.txns)..where((t) => t.kind.equals('yield'))..orderBy([(t) => OrderingTerm.asc(t.date)])).get();
+
+    test('0,15 % semanal compuesto sobre 1.000, pendientes de confirmar', () async {
+      final a = await wallet(100000);
+      await rule(a, rate: '0.15');
+      await Recurring(db).accrueInterest(today: '2026-12-14');
+      final y = await yields();
+      expect(y.map((t) => t.date), ['2026-12-07', '2026-12-14']);
+      expect(y.every((t) => t.status == 'planned' && t.pendingConfirmation), isTrue);
+      final views = await repo.watchTxns(jar, '2026-12-01', '2026-12-31').first;
+      final amounts = views.where((v) => v.txn.kind == 'yield').map((v) => v.displayMinor).toList()..sort();
+      expect(amounts, [150, 150], reason: '1.000 × 0,15 % = 1,50; la 2.ª sobre 1.001,50 redondea a 1,50');
+      // Idempotente
+      await Recurring(db).accrueInterest(today: '2026-12-14');
+      expect((await yields()).length, 2);
+    });
+
+    test('TAE 2 % mensual sobre saldo medio, con retención del 19 %', () async {
+      final a = await wallet(1000000, date: '2026-10-01'); // 10.000 €
+      await rule(a, rate: '2', type: 'apy', freq: 'monthly', day: 1, compound: false, basis: 'average', wh: '19', lastPaid: '2026-11-01', auto: true);
+      await Recurring(db).accrueInterest(today: '2026-12-01');
+      final y = await yields();
+      expect(y.single.date, '2026-12-01');
+      expect(y.single.status, 'paid');
+      final line = await (db.select(db.txnLines)..where((l) => l.transactionId.equals(y.single.id) & l.accountId.isNotNull())).getSingle();
+      // 10.000 × 2 % / 12 = 16,67 bruto → 13,50 neto
+      expect(line.amountMinor, 1350);
+      expect(line.memo, contains('gross=1667'));
+    });
+
+    test('confirmar con otra fecha y otro importe', () async {
+      final a = await wallet(100000);
+      await rule(a, rate: '0.15');
+      await Recurring(db).accrueInterest(today: '2026-12-07');
+      final y = (await yields()).single;
+      await repo.confirmPending(y.id, date: '2026-12-09', amountMinor: 148);
+      final t = await (db.select(db.txns)..where((t) => t.id.equals(y.id))).getSingle();
+      expect(t.status, 'paid');
+      expect(t.date, '2026-12-09');
+      final bal = (await repo.watchAccounts(jar).first).firstWhere((b) => b.account.id == a.id).balanceMinor;
+      expect(bal, 100148);
+    });
+
+    test('al configurar la remuneración no se generan intereses hacia atrás', () async {
+      final a = await wallet(100000, date: '2025-01-01');
+      await repo.setInterestRule(jarId: jar, accountId: a.id, rate: '0.15', rateType: 'period', frequency: 'weekly',
+          payDay: 1, compound: true, basis: 'end', withholdingPct: '0', autoConfirm: false);
+      expect(await yields(), isEmpty);
+    });
+  });
+}
