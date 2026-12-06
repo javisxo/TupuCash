@@ -13,6 +13,12 @@ val keyProps = Properties().apply {
 }
 
 android {
+    // La revisión de lint previa a la compilación de release falla dentro de una librería (image_picker) con algunas
+    // versiones de lint (p. ej. en GitHub Actions). No afecta a la app: se desactiva solo esa revisión automática.
+    lint {
+        checkReleaseBuilds = false
+    }
+
     namespace = "com.tupucash.app"
     compileSdk = 37 // flutter_local_notifications y androidx.core 1.19 lo piden (el targetSdk no cambia)
     ndkVersion = flutter.ndkVersion
