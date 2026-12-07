@@ -338,6 +338,10 @@ class S {
   String get changePin => _('Cambiar PIN', 'Change PIN');
   String get enterPin => _('Escribe tu PIN', 'Enter your PIN');
   String get wrongPin => _('PIN incorrecto', 'Wrong PIN');
+  String pinWait(int seconds) {
+    final t = '${seconds ~/ 60}:${(seconds % 60).toString().padLeft(2, '0')}';
+    return _('Demasiados intentos. Espera $t', 'Too many attempts. Wait $t');
+  }
   String get setPin => _('Elegir PIN', 'Choose a PIN');
   String get newPinHint => _('Elige un PIN de 4 a 8 cifras', 'Choose a 4 to 8 digit PIN');
   String get repeatPin => _('Repítelo para confirmar', 'Enter it again to confirm');

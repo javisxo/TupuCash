@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
@@ -16,7 +17,24 @@ import 'guide.dart';
 
 /// Bloqueo de la app (SPEC §14): PIN propio (guardado como hash con sal, nunca en claro) y, si el móvil la tiene,
 /// huella o cara. Se pide al abrir y al volver tras 1 minuto fuera.
+///
+/// Contra quien prueba PIN a ciegas: el PIN solo se comprueba entero (se guarda su longitud) y, tras [freeTries]
+/// fallos seguidos, cada fallo obliga a esperar el doble que el anterior (30 s, 1 min, 2 min… hasta [maxWait]).
+/// Los fallos y la espera se guardan, así que cerrar la app no los borra.
 class AppLock {
+  /// Fallos seguidos permitidos sin esperar.
+  static const freeTries = 5;
+
+  /// Espera máxima entre intentos.
+  static const maxWait = Duration(hours: 1);
+
+  /// Espera tras [fails] fallos seguidos.
+  static Duration waitAfter(int fails) {
+    if (fails < freeTries) return Duration.zero;
+    final seconds = 30 * (1 << min(fails - freeTries, 7));
+    return Duration(seconds: min(seconds, maxWait.inSeconds));
+  }
+
   static String _hash(String salt, String pin) {
     final d = SHA256Digest().process(Uint8List.fromList(utf8.encode('$salt:$pin')));
     return d.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
@@ -27,12 +45,59 @@ class AppLock {
     final salt = List.generate(16, (_) => r.nextInt(256)).map((b) => b.toRadixString(16).padLeft(2, '0')).join();
     await repo.setPref('lockSalt', salt);
     await repo.setPref('lockPin', _hash(salt, pin));
+    await repo.setPref('lockLen', '${pin.length}');
+    await _clearFails(repo);
   }
 
   static Future<bool> check(Repository repo, String pin) async {
     final p = await repo.readPrefs();
     final salt = p['lockSalt'], hash = p['lockPin'];
     return salt != null && hash != null && _hash(salt, pin) == hash;
+  }
+
+  /// Cifras del PIN; null si se eligió con una versión anterior, que no la guardaba.
+  static Future<int?> pinLength(Repository repo) async => int.tryParse((await repo.readPrefs())['lockLen'] ?? '');
+
+  /// Hasta cuándo hay que esperar para volver a probar un PIN (null si ya se puede).
+  static Future<DateTime?> blockedUntil(Repository repo, {DateTime? now}) async {
+    final ms = int.tryParse((await repo.readPrefs())['lockUntil'] ?? '') ?? 0;
+    if (ms == 0) return null;
+    final t = now ?? DateTime.now();
+    var until = DateTime.fromMillisecondsSinceEpoch(ms);
+    if (until.difference(t) > maxWait) {
+      // El reloj del móvil se atrasó: la espera no pasa nunca del máximo.
+      until = t.add(maxWait);
+      await repo.setPref('lockUntil', '${until.millisecondsSinceEpoch}');
+    }
+    return until.isAfter(t) ? until : null;
+  }
+
+  /// Un intento con el PIN completo. Si falla, cuenta el fallo y fija la espera que toque; mientras haya que esperar,
+  /// no se comprueba ninguno (ni el bueno). Devuelve si es correcto.
+  static Future<bool> attempt(Repository repo, String pin, {DateTime? now}) async {
+    final t = now ?? DateTime.now();
+    if (await blockedUntil(repo, now: t) != null) return false;
+    if (await check(repo, pin)) {
+      await unlocked(repo, pinLength: pin.length);
+      return true;
+    }
+    final fails = (int.tryParse((await repo.readPrefs())['lockFails'] ?? '') ?? 0) + 1;
+    await repo.setPref('lockFails', '$fails');
+    final wait = waitAfter(fails);
+    if (wait > Duration.zero) await repo.setPref('lockUntil', '${t.add(wait).millisecondsSinceEpoch}');
+    return false;
+  }
+
+  /// Desbloqueo correcto (con PIN o huella): se olvidan los fallos. Con PIN se guarda su longitud (por si era de una
+  /// versión anterior, que no la guardaba).
+  static Future<void> unlocked(Repository repo, {int? pinLength}) async {
+    await _clearFails(repo);
+    if (pinLength != null) await repo.setPref('lockLen', '$pinLength');
+  }
+
+  static Future<void> _clearFails(Repository repo) async {
+    await repo.setPref('lockFails', '0');
+    await repo.setPref('lockUntil', '0');
   }
 
   /// ¿Hay huella o cara configurada en el móvil?
@@ -55,6 +120,10 @@ class AppLock {
 }
 
 /// Envuelve la app: si el bloqueo está activo, la tapa hasta que se desbloquea.
+///
+/// Va en `MaterialApp.builder`, por encima del `Navigator`: así tapa también las pantallas abiertas encima de Inicio
+/// (el apunte rápido que abre el widget, informes, cuentas…) y los diálogos. Ahí no hay `Overlay`: la pantalla de
+/// bloqueo no puede usar nada que lo necesite (p. ej. `Tooltip`).
 class LockGate extends ConsumerStatefulWidget {
   final Widget child;
   const LockGate({super.key, required this.child});
@@ -95,8 +164,12 @@ class _LockGateState extends ConsumerState<LockGate> with WidgetsBindingObserver
   Widget build(BuildContext context) {
     appLocked.value = locked; // la guía no se dibuja encima del bloqueo
     return Stack(children: [
-      // Bloqueada: lo de debajo ni se lee (lectores de pantalla) ni recibe toques.
-      ExcludeSemantics(excluding: locked, child: IgnorePointer(ignoring: locked, child: widget.child)),
+      // Bloqueada: lo de debajo ni se lee (lectores de pantalla), ni recibe toques, ni conserva el foco (un campo de
+      // texto abierto debajo no puede seguir recibiendo lo que se teclea).
+      ExcludeSemantics(
+        excluding: locked,
+        child: IgnorePointer(ignoring: locked, child: ExcludeFocus(excluding: locked, child: widget.child)),
+      ),
       if (locked) Positioned.fill(child: LockScreen(onUnlocked: () => setState(() => locked = false))),
     ]);
   }
@@ -114,36 +187,108 @@ class _LockScreenState extends ConsumerState<LockScreen> {
   String pin = '';
   bool wrong = false;
   bool bio = false;
+  bool busy = false; // comprobando un intento: no se aceptan más teclas
+
+  /// Cifras del PIN (se comprueba al llegar a ellas). null: PIN de una versión anterior, sin longitud guardada.
+  int? pinLength;
+
+  /// Demasiados fallos: hasta cuándo hay que esperar (null si se puede probar).
+  DateTime? waitUntil;
+  Timer? _tick;
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _tryBio());
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      await _loadState();
+      await _tryBio();
+    });
   }
+
+  @override
+  void dispose() {
+    _tick?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _loadState() async {
+    final repo = ref.read(repositoryProvider);
+    final len = await AppLock.pinLength(repo);
+    final until = await AppLock.blockedUntil(repo);
+    if (!mounted) return;
+    setState(() => pinLength = len);
+    _waitTill(until);
+  }
+
+  /// Cuenta atrás de la espera (se redibuja cada segundo hasta que se puede volver a probar).
+  void _waitTill(DateTime? until) {
+    _tick?.cancel();
+    setState(() => waitUntil = until);
+    if (until == null) return;
+    _tick = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      setState(() {
+        if (!DateTime.now().isBefore(until)) {
+          _tick?.cancel();
+          waitUntil = null;
+          wrong = false;
+        }
+      });
+    });
+  }
+
+  int get _secondsLeft => waitUntil == null ? 0 : max(1, (waitUntil!.difference(DateTime.now()).inMilliseconds / 1000).ceil());
 
   Future<void> _tryBio() async {
     if (!mounted) return;
-    final prefs = await ref.read(repositoryProvider).readPrefs();
+    final repo = ref.read(repositoryProvider);
+    final prefs = await repo.readPrefs();
     if (prefs['lockBio'] != '1' || !await AppLock.biometricsAvailable()) return;
     if (mounted) setState(() => bio = true);
     if (!mounted) return;
-    if (await AppLock.biometric(context.s.unlockReason)) widget.onUnlocked();
+    if (await AppLock.biometric(context.s.unlockReason)) {
+      await AppLock.unlocked(repo);
+      widget.onUnlocked();
+    }
   }
 
   Future<void> _key(String k) async {
+    if (busy || waitUntil != null) return;
     HapticFeedback.selectionClick();
     setState(() {
       wrong = false;
       pin = k == '⌫' ? (pin.isEmpty ? '' : pin.substring(0, pin.length - 1)) : (pin.length < 8 ? pin + k : pin);
     });
-    if (pin.length >= 4 && await AppLock.check(ref.read(repositoryProvider), pin)) {
-      widget.onUnlocked();
+    if (k == '⌫') return;
+    final repo = ref.read(repositoryProvider);
+    final len = pinLength;
+    if (len != null) {
+      if (pin.length >= len) await _attempt(repo, pin);
+    } else if (pin.length >= 4 && await AppLock.check(repo, pin)) {
+      // PIN de una versión anterior: se acepta en cuanto se completa y desde entonces se guarda su longitud.
+      await _attempt(repo, pin);
     } else if (pin.length == 8) {
-      setState(() {
-        wrong = true;
-        pin = '';
-      });
+      await _attempt(repo, pin);
     }
+  }
+
+  /// Comprueba el PIN escrito: si es correcto desbloquea; si no, lo borra y, si toca, empieza la espera.
+  Future<void> _attempt(Repository repo, String tried) async {
+    setState(() => busy = true);
+    final ok = await AppLock.attempt(repo, tried);
+    if (ok) {
+      if (mounted) setState(() => busy = false);
+      widget.onUnlocked();
+      return;
+    }
+    final until = await AppLock.blockedUntil(repo);
+    if (!mounted) return;
+    setState(() {
+      busy = false;
+      wrong = true;
+      pin = '';
+    });
+    _waitTill(until);
   }
 
   @override
@@ -172,8 +317,15 @@ class _LockScreenState extends ConsumerState<LockScreen> {
                       decoration: BoxDecoration(shape: BoxShape.circle, color: i < pin.length ? a.color : T.surf3),
                     ),
                 ]),
-                SizedBox(height: 28, child: wrong ? Center(child: Text(s.wrongPin, style: T.tx(13, FontWeight.w700, T.expense))) : null),
-                PinPad(onKey: _key, bioIcon: bio ? _tryBio : null),
+                SizedBox(
+                  height: 28,
+                  child: waitUntil != null
+                      ? Center(child: Text(s.pinWait(_secondsLeft), style: T.tx(13, FontWeight.w700, T.expense)))
+                      : wrong
+                          ? Center(child: Text(s.wrongPin, style: T.tx(13, FontWeight.w700, T.expense)))
+                          : null,
+                ),
+                PinPad(onKey: _key, bioIcon: bio ? _tryBio : null, enabled: waitUntil == null),
               ]),
             ),
           ),
@@ -187,26 +339,32 @@ class _LockScreenState extends ConsumerState<LockScreen> {
 class PinPad extends StatelessWidget {
   final ValueChanged<String> onKey;
   final VoidCallback? bioIcon;
-  const PinPad({super.key, required this.onKey, this.bioIcon});
+
+  /// false: teclas apagadas (hay que esperar tras demasiados fallos). La huella sigue disponible.
+  final bool enabled;
+  const PinPad({super.key, required this.onKey, this.bioIcon, this.enabled = true});
 
   @override
   Widget build(BuildContext context) {
     final s = context.s;
     Widget key(String k) => Padding(
           padding: const EdgeInsets.all(6),
-          child: Material(
-            color: T.surf2,
-            shape: const CircleBorder(),
-            child: InkWell(
-              customBorder: const CircleBorder(),
-              onTap: () => onKey(k),
-              child: SizedBox(
-                width: 72,
-                height: 72,
-                child: Center(
-                  child: k == '⌫'
-                      ? Icon(Icons.backspace_outlined, color: T.text, semanticLabel: s.delete)
-                      : Text(k, style: T.tx(26, FontWeight.w700, T.text)),
+          child: Opacity(
+            opacity: enabled ? 1 : 0.35,
+            child: Material(
+              color: T.surf2,
+              shape: const CircleBorder(),
+              child: InkWell(
+                customBorder: const CircleBorder(),
+                onTap: enabled ? () => onKey(k) : null,
+                child: SizedBox(
+                  width: 72,
+                  height: 72,
+                  child: Center(
+                    child: k == '⌫'
+                        ? Icon(Icons.backspace_outlined, color: T.text, semanticLabel: s.delete)
+                        : Text(k, style: T.tx(26, FontWeight.w700, T.text)),
+                  ),
                 ),
               ),
             ),
@@ -218,7 +376,11 @@ class PinPad extends StatelessWidget {
         SizedBox(
           width: 84,
           height: 84,
-          child: bioIcon == null ? null : IconButton(tooltip: s.useBiometrics, onPressed: bioIcon, icon: const Icon(Icons.fingerprint_rounded, size: 36)),
+          // Sin `tooltip`: la pantalla de bloqueo está por encima del Navigator, donde no hay Overlay. El nombre para
+          // lectores de pantalla va en el propio icono.
+          child: bioIcon == null
+              ? null
+              : IconButton(onPressed: bioIcon, icon: Icon(Icons.fingerprint_rounded, size: 36, semanticLabel: s.useBiometrics)),
         ),
         key('0'),
         key('⌫'),

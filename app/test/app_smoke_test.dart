@@ -14,6 +14,7 @@ import 'package:tupucash/ui/account_page.dart' show AccountPage;
 import 'package:tupucash/ui/balance.dart' show BalancePage;
 import 'package:tupucash/ui/charts.dart' show BalanceBars;
 import 'package:tupucash/ui/jar_picker.dart' show JarChip;
+import 'package:tupucash/ui/guide.dart' show appNavigatorKey;
 import 'package:tupucash/ui/lock.dart' show AppLock, PinPad;
 import 'package:tupucash/ui/theme.dart' show AccentTheme;
 
@@ -793,6 +794,53 @@ void main() {
     await settle(tester);
     expect(find.text('Escribe tu PIN'), findsNothing);
     expect(find.text('No hay movimientos hoy'), findsOneWidget);
+  });
+
+  /// Deja terminar lo que esté leyendo o escribiendo en la base de datos.
+  Future<void> waitDb(WidgetTester tester) async {
+    for (var i = 0; i < 3; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 60)));
+      await tester.pump();
+    }
+  }
+
+  Future<void> typePin(WidgetTester tester, String pin) async {
+    for (final k in pin.split('')) {
+      await tester.tap(find.descendant(of: find.byType(PinPad), matching: find.text(k)), warnIfMissed: false);
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 30)));
+      await tester.pump();
+    }
+    await waitDb(tester); // con el PIN completo se comprueba
+  }
+
+  testWidgets('bloqueo: tapa también las pantallas abiertas encima de Inicio (p. ej. el apunte rápido del widget)', (tester) async {
+    await pumpApp(tester, lock: true, setup: () => AppLock.setPin(repo, '2580'));
+    await waitDb(tester);
+    appNavigatorKey.currentState!.push(MaterialPageRoute<void>(builder: (_) => const Scaffold(body: Center(child: Text('Pantalla encima')))));
+    await settle(tester);
+    expect(find.text('Escribe tu PIN').hitTestable(), findsOneWidget, reason: 'el bloqueo sigue delante');
+    expect(find.text('Pantalla encima').hitTestable(), findsNothing, reason: 'lo de debajo ni se ve ni se toca');
+
+    await typePin(tester, '2580');
+    await settle(tester);
+    expect(find.text('Escribe tu PIN'), findsNothing);
+    expect(find.text('Pantalla encima').hitTestable(), findsOneWidget);
+  });
+
+  testWidgets('bloqueo: tras 5 PIN incorrectos hay que esperar y el teclado no responde', (tester) async {
+    await pumpApp(tester, lock: true, setup: () => AppLock.setPin(repo, '2580'));
+    await waitDb(tester);
+    for (var i = 0; i < 4; i++) {
+      await typePin(tester, '1111');
+    }
+    expect(find.text('PIN incorrecto'), findsOneWidget);
+    expect(find.textContaining('Demasiados intentos'), findsNothing, reason: '4 fallos: aún sin espera');
+    await typePin(tester, '1111');
+    expect(find.textContaining('Demasiados intentos'), findsOneWidget);
+
+    await typePin(tester, '2580');
+    expect(find.text('Escribe tu PIN'), findsOneWidget, reason: 'durante la espera ni el PIN bueno abre');
+    expect(find.textContaining('Demasiados intentos'), findsOneWidget);
   });
 
   testWidgets('editar un movimiento al tocarlo (mismo movimiento, otro importe y nota)', (tester) async {

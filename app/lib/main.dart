@@ -189,9 +189,10 @@ class _TupuCashAppState extends ConsumerState<TupuCashApp> with WidgetsBindingOb
       supportedLocales: const [Locale('es'), Locale('en')],
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
       navigatorKey: appNavigatorKey = _navKey,
-      // La guía va por encima de todas las pantallas (resalta lo que toca y deja tocarlo).
-      builder: (context, child) => Stack(children: [child!, const Positioned.fill(child: GuideOverlay())]),
-      home: const LockGate(child: Shell()),
+      // La guía va por encima de todas las pantallas (resalta lo que toca y deja tocarlo). El bloqueo, por encima de
+      // todo: si estuviera solo en `home`, las pantallas abiertas encima de Inicio quedarían a la vista.
+      builder: (context, child) => LockGate(child: Stack(children: [child!, const Positioned.fill(child: GuideOverlay())])),
+      home: const Shell(),
     );
   }
 }
