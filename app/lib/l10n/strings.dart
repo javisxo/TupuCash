@@ -338,11 +338,20 @@ class S {
   String get changePin => _('Cambiar PIN', 'Change PIN');
   String get enterPin => _('Escribe tu PIN', 'Enter your PIN');
   String get wrongPin => _('PIN incorrecto', 'Wrong PIN');
+  String pinWait(int seconds) {
+    final t = '${seconds ~/ 60}:${(seconds % 60).toString().padLeft(2, '0')}';
+    return _('Demasiados intentos. Espera $t', 'Too many attempts. Wait $t');
+  }
   String get setPin => _('Elegir PIN', 'Choose a PIN');
   String get newPinHint => _('Elige un PIN de 4 a 8 cifras', 'Choose a 4 to 8 digit PIN');
   String get repeatPin => _('Repítelo para confirmar', 'Enter it again to confirm');
   String get pinMismatch => _('No coinciden. Empieza otra vez.', 'They do not match. Start again.');
   String get pinWarning => _('Si lo olvidas no se puede recuperar: guarda antes una copia de seguridad.', 'It cannot be recovered if you forget it: save a backup first.');
+  String get retry => _('Reintentar', 'Retry');
+  String get lockCheckFailed => _('No se ha podido comprobar el PIN. Vuelve a intentarlo.', "Couldn't check the PIN. Try again.");
+  String get bioUnavailable => _('La huella no está disponible ahora. Usa el PIN o vuelve a tocar el icono.',
+      "Fingerprint isn't available right now. Use the PIN or tap the icon again.");
+  String get bioLocked => _('Demasiados intentos con la huella: usa el PIN.', 'Too many fingerprint attempts: use the PIN.');
   String get unlockReason => _('Desbloquear TupuCash', 'Unlock TupuCash');
   String get next => _('Siguiente', 'Next');
   // ── Avisos (0.8.3) ──
@@ -373,7 +382,7 @@ class S {
   String get snoozeTomorrow => _('Mañana', 'Tomorrow');
   String get defaultAccount => _('Cuenta por defecto', 'Default account');
   String get defaultAccountHint => _('Se elige sola al apuntar con esta categoría', 'Picked automatically when you use this category');
-  String get defaultAccountNone => _('Ninguna: la última que usaste', 'None: the last one you used');
+  String get defaultAccountNone => _('Ninguna: la predeterminada de la hucha', 'None: the jar’s default account');
   String defaultAccountParent(String parent, String? account) =>
       account == null ? _('La de «$parent» (ninguna)', 'Same as “$parent” (none)') : _('La de «$parent»: $account', 'Same as “$parent”: $account');
   String get settingsSub => _('Apariencia, seguridad, avisos e idioma', 'Appearance, security, reminders and language');
@@ -554,6 +563,62 @@ class S {
   String get debtsShort => _('Deudas', 'Debts');
   String get debtsEmptyHint => _('Apunta lo que prestas o te prestan: no cuenta como gasto ni como ingreso.',
       'Track money you lend or borrow: it is neither an expense nor income.');
+  String get peopleAndEntities => _('Personas y entidades', 'People and entities');
+  String get editPerson => _('Editar persona', 'Edit person');
+  String get personName => _('Nombre (persona o entidad)', 'Name (person or entity)');
+  String newDebtWith(String n) => _('Nueva deuda con $n', 'New debt with $n');
+  String get debtConcept => _('¿De qué es?', 'What is it for?');
+  String get debtConceptHint => _('Restaurante, pantalón, alquiler…', 'Restaurant, trousers, rent…');
+  String get editDebt => _('Editar deuda', 'Edit debt');
+  String debtsCount(int n) => n == 1 ? _('1 deuda', '1 debt') : _('$n deudas', '$n debts');
+  String get owesMeSection => _('Lo que te debe', 'What they owe you');
+  String get iOweSection => _('Lo que le debes', 'What you owe them');
+  String get settledDebts => _('Saldadas', 'Settled');
+  String get showHistory => _('Ver historial', 'Show history');
+  String get hideHistory => _('Ocultar historial', 'Hide history');
+  String addToDebt(String c) => _('Añadir a «$c»', 'Add to "$c"');
+  String get netWithPerson => _('En total', 'In total');
+  // Cuenta predeterminada (0.9.4)
+  String get modesSection => _('Modos', 'Modes');
+  String get jarDefaultAccount => _('Cuenta predeterminada', 'Default account');
+  String jarDefaultAccountSub(String n) => _('$n · cuando nada indica otra', '$n · when nothing points to another');
+  String get jarDefaultAccountNone => _('Aún no hay cuentas', 'No accounts yet');
+  // Entrada rápida: modo deuda, borrador y gestos (0.9.3)
+  String get debtShort => _('Deuda', 'Debt');
+  String get lendTo => _('Le presto', 'I lend');
+  String get borrowFrom => _('Me presta', 'They lend me');
+  String get lendToSub => _('Sale de tu cuenta y te lo debe', 'Leaves your account; they owe you');
+  String get borrowFromSub => _('Llega a tu cuenta y se lo debes', 'Arrives in your account; you owe them');
+  String get theyRepaySub => _('Te devuelve lo que te debe', 'They pay back what they owe');
+  String get iRepaySub => _('Le devuelves lo que le debes', 'You pay back what you owe');
+  String get nothingOwedToMe => _('No te debe nada', 'They owe you nothing');
+  String get nothingIOwe => _('No le debes nada', 'You owe them nothing');
+  String get searchOrNewPerson => _('Buscar o escribir un nombre', 'Search or type a name');
+  String get newPerson => _('Nueva persona o entidad', 'New person or entity');
+  String newPersonNamed(String n) => _('+ Nueva: «$n»', '+ New: "$n"');
+  String get noPeopleYet => _('Aún no hay nadie. Escribe un nombre arriba.', 'Nobody yet. Type a name above.');
+  String get whichDebt => _('¿Qué deuda?', 'Which debt?');
+  String get newDebtOpt => _('Una deuda nueva', 'A new debt');
+  String get newDebtOptSub => _('Con su propio concepto y fecha límite', 'With its own concept and due date');
+  String pendingAmount(String a) => _('Pendiente: $a', 'Outstanding: $a');
+  String get dueShort => _('Límite', 'Due');
+  String get conceptShort => _('Concepto', 'Concept');
+  String get pickDueDate => _('Elegir fecha límite', 'Pick a due date');
+  String get draftSaved => _('Borrador guardado', 'Draft saved');
+  String get draftOpen => _('Abrir el borrador', 'Open the draft');
+  String get draftDiscard => _('Descartar borrador', 'Discard draft');
+  String get draftDiscarded => _('Borrador descartado', 'Draft discarded');
+  String get draftAsk => _('Tienes un borrador sin guardar', 'You have an unsaved draft');
+  String get draftContinue => _('Seguir con el borrador', 'Continue the draft');
+  String get draftStartOver => _('Empezar de nuevo', 'Start over');
+  String get draftStartOverSub => _('El borrador se descarta', 'The draft is discarded');
+  String get quickEntrySection => _('Al apuntar', 'When adding');
+  String get qeDraftsOpt => _('Guardar borrador al salir', 'Save a draft when leaving');
+  String get qeDraftsOptSub => _('Si sales (atrás o deslizando hacia abajo) con algo escrito, se queda como borrador',
+      'If you leave (back or swiping down) with something typed, it is kept as a draft');
+  String get qeSwipeOpt => _('Deslizar para cambiar de tipo', 'Swipe to change type');
+  String get qeSwipeOptSub => _('Desliza a los lados para pasar de Gasto a Ingreso, Transferencia o Deuda',
+      'Swipe sideways to go between Expense, Income, Transfer and Debt');
   String get owedToMe => _('Te deben', 'Owed to you');
   String get iOweLabel => _('Debes', 'You owe');
   String get netLabel => _('Neto', 'Net');
@@ -577,8 +642,11 @@ class S {
   String get settledSection => _('Saldadas', 'Settled');
   String dueOn(String d) => _('Vence el $d', 'Due $d');
   String overdueSince(String d) => _('Vencida desde el $d', 'Overdue since $d');
-  String pendingSince(String d, int days) => _('Pendiente desde el $d (hace $days ${days == 1 ? 'día' : 'días'})',
-      'Outstanding since $d ($days ${days == 1 ? 'day' : 'days'} ago)');
+  String pendingSince(String d, int days) => days <= 0
+      ? _('Pendiente desde hoy', 'Outstanding since today')
+      : days == 1
+          ? _('Pendiente desde ayer ($d)', 'Outstanding since yesterday ($d)')
+          : _('Pendiente desde el $d (hace $days días)', 'Outstanding since $d ($days days ago)');
   String get theyRepay => _('Me devuelve', 'They pay back');
   String get iRepay => _('Le devuelvo', 'I pay back');
   String get lendMore => _('Prestar más', 'Lend more');

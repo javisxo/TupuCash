@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:drift/drift.dart' show BooleanExpressionOperators;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -6,6 +7,7 @@ import '../data/db.dart';
 import '../l10n/strings.dart';
 import '../state/providers.dart';
 import 'theme.dart';
+import 'guide.dart';
 import 'widgets.dart';
 
 /// Selector compacto de hucha: el distintivo con la inicial y, al lado, el nombre. El nombre se ve al entrar en la
@@ -69,6 +71,24 @@ class _JarChipState extends ConsumerState<JarChip> with TickerProviderStateMixin
     });
     final jar = ref.watch(currentJarProvider);
     if (jar == null) return const SizedBox.shrink();
+    final jars = ref.watch(jarsProvider).value ?? const <Jar>[];
+    return GestureDetector(
+      // Deslizar hacia arriba o hacia abajo sobre la etiqueta: la hucha siguiente o la anterior (cambia el color).
+      onVerticalDragEnd: jars.length < 2
+          ? null
+          : (d) {
+              final v = d.primaryVelocity ?? 0;
+              if (v.abs() < 150) return;
+              final i = jars.indexWhere((j) => j.id == jar.id);
+              final next = jars[(i + (v < 0 ? 1 : -1) + jars.length) % jars.length];
+              HapticFeedback.selectionClick();
+              ref.read(settingsProvider.notifier).setJar(next.id);
+            },
+      child: _chip(context, jar),
+    );
+  }
+
+  Widget _chip(BuildContext context, Jar jar) {
     return Tooltip(
       message: context.s.changeJar,
       child: Material(
@@ -111,17 +131,79 @@ Future<void> showJarPicker(BuildContext context, WidgetRef ref) async {
   final s = context.s;
   final jars = ref.read(jarsProvider).value ?? const <Jar>[];
   final current = ref.read(currentJarIdProvider);
-  final r = await showOptionsSheet<String>(context, title: s.yourJars, guideId: 'jars.list', options: [
-    for (final j in jars) (label: j.name, sub: null, trailing: null, value: j.id, selected: j.id == current),
-    (label: '+ ${s.newJar}', sub: null, trailing: null, value: '__new__', selected: false),
-    (label: s.manageJars, sub: null, trailing: '›', value: '__manage__', selected: false),
-  ]);
+  Widget row(BuildContext ctx, Jar j) {
+    final on = j.id == current;
+    final acc = Accent.byKey(T.jarAccentKey(j.color));
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Material(
+        color: on ? acc.container : T.surf2,
+        borderRadius: BorderRadius.circular(18),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(18),
+          onTap: () => Navigator.pop(ctx, j.id),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: on ? acc.color.withValues(alpha: 0.6) : Colors.transparent, width: 1.5),
+            ),
+            child: Row(children: [
+              JarBadge(j, size: 38),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(j.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: T.tx(16, FontWeight.w800, on ? acc.light : T.text)),
+                  Text(on ? '${s.inUse} · ${j.baseCurrency}' : j.baseCurrency, style: T.tx(12, FontWeight.w600, on ? acc.light : T.textDim)),
+                ]),
+              ),
+              if (on) Icon(Icons.check_circle_rounded, color: acc.light, size: 22),
+            ]),
+          ),
+        ),
+      ),
+    );
+  }
+
+  final r = await showModalBottomSheet<String>(
+    context: context,
+    isScrollControlled: true,
+    builder: (ctx) => SafeArea(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.85),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Padding(padding: const EdgeInsets.fromLTRB(6, 0, 6, 10), child: Text(s.yourJars, style: T.tx(18, FontWeight.w800, T.text))),
+            Flexible(
+              child: GuideTarget('jars.list', child: ListView(shrinkWrap: true, children: [for (final j in jars) row(ctx, j)])),
+            ),
+            const SizedBox(height: 6),
+            // Los dos botones en una fila si caben; si no (móvil estrecho, letra grande), uno encima de otro.
+            LayoutBuilder(builder: (ctx2, c) {
+              Widget button(String value, IconData icon, String label) => OutlinedButton.icon(
+                    onPressed: () => Navigator.pop(ctx, value),
+                    icon: Icon(icon),
+                    label: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+                    style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(46)),
+                  );
+              final a = button('__new__', Icons.add_rounded, s.newJar), b = button('__manage__', Icons.tune_rounded, s.manageJars);
+              if (c.maxWidth / MediaQuery.textScalerOf(ctx2).scale(1) < 370) {
+                return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [a, const SizedBox(height: 8), b]);
+              }
+              return Row(children: [Expanded(child: a), const SizedBox(width: 10), Expanded(child: b)]);
+            }),
+          ]),
+        ),
+      ),
+    ),
+  );
   if (r == null || !context.mounted) return;
   if (r == '__new__') {
     await createJarFlow(context, ref);
   } else if (r == '__manage__') {
     await Navigator.push(context, appPageRoute(builder: (_) => const JarsPage()));
-  } else {
+  } else if (r != current) {
     await ref.read(settingsProvider.notifier).setJar(r);
   }
 }
@@ -187,7 +269,7 @@ class JarsPage extends ConsumerWidget {
         (label: s.rename, sub: null, trailing: null, value: 'rename', selected: false),
         (label: s.jarColor, sub: null, trailing: null, value: 'color', selected: false),
         (label: s.deleteJar, sub: null, trailing: null, value: 'delete', selected: false),
-      ]);
+      ], icons: const {'use': Icons.check_circle_outline_rounded, 'rename': Icons.edit_rounded, 'color': Icons.palette_rounded, 'delete': Icons.delete_outline_rounded}, danger: const {'delete'});
       if (!context.mounted) return;
       switch (r) {
         case 'use':

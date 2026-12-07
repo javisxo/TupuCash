@@ -11,6 +11,7 @@ import 'debts.dart';
 import 'jar_picker.dart';
 import 'txn_pages.dart';
 import 'pending.dart';
+import 'sync_refresh.dart';
 import 'theme.dart';
 import 'update_ui.dart';
 import 'txn_actions.dart';
@@ -66,7 +67,7 @@ class TodayPage extends ConsumerWidget {
 
     return SafeArea(
       bottom: false,
-      child: ListView(padding: const EdgeInsets.fromLTRB(16, 12, 16, 104), children: [
+      child: SyncRefresh(child: ListView(physics: const AlwaysScrollableScrollPhysics(), padding: const EdgeInsets.fromLTRB(16, 12, 16, 104), children: [
         Row(children: [
           Expanded(
             child: Semantics(
@@ -116,7 +117,7 @@ class TodayPage extends ConsumerWidget {
         const PendingSection(),
         dayBlock(s.today_, todays.where((v) => v.txn.status != 'planned').toList(), empty: s.nothingToday),
         if (tomorrows.isNotEmpty) dayBlock(s.tomorrow, tomorrows),
-      ]),
+      ])),
     );
   }
 }

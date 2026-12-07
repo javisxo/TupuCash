@@ -1,8 +1,10 @@
+import 'package:drift/drift.dart' hide isNull, isNotNull;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tupucash/data/db.dart';
 import 'package:tupucash/data/debts.dart';
 import 'package:tupucash/data/repository.dart';
+import 'package:tupucash/state/providers.dart' show pickDefaultAccount;
 
 void main() {
   late AppDatabase db;
@@ -24,15 +26,22 @@ void main() {
   Future<int> bal(String id) async => (await balances()).firstWhere((b) => b.account.id == id).balanceMinor;
   Future<int> netWorth() async => (await balances()).fold<int>(0, (a, b) => a + b.balanceMinor);
 
+  /// Las deudas de una persona en un sentido (la más reciente al final).
+  Future<List<Account>> debtsOf(String contact, {required bool receivable}) => (db.select(db.accounts)
+        ..where((a) => a.counterpartyId.equals(contact) & a.subtype.equals(receivable ? 'receivable' : 'payable'))
+        ..orderBy([(a) => OrderingTerm.asc(a.createdAt)]))
+      .get();
+
   test('prestar no cambia el patrimonio; devoluciones parciales; neto por persona', () async {
     final before = await netWorth();
     final juan = await debts.contactNamed(jar, 'Juan');
     expect(await debts.contactNamed(jar, ' juan '), juan, reason: 'la misma persona aunque cambie la forma de escribirla');
-    await debts.lend(jarId: jar, contactId: juan, accountId: bank.id, amountMinor: 20000, date: '2026-11-03', locale: 'es', dueDate: '2026-12-31');
+    await debts.lend(
+        jarId: jar, contactId: juan, accountId: bank.id, amountMinor: 20000, date: '2026-11-03', locale: 'es', dueDate: '2026-12-31', concept: 'Cena');
     expect(await netWorth(), before, reason: 'prestar no es un gasto');
     expect(await bal(bank.id), -20000);
-    final r = await debts.debtAccount(jar, juan, receivable: true, locale: 'es');
-    expect((r.name, r.group, r.subtype, r.dueDate), ('Por cobrar: Juan', 'asset', 'receivable', '2026-12-31'));
+    final r = (await debtsOf(juan, receivable: true)).single;
+    expect((r.name, r.group, r.subtype, r.dueDate), ('Cena', 'asset', 'receivable', '2026-12-31'));
     expect(await bal(r.id), 20000);
 
     // Juan también me presta 50 € (cuenta aparte) y me devuelve 80 €.
@@ -49,10 +58,12 @@ void main() {
   test('saldada y vuelta a prestar: «desde» cuenta solo lo nuevo', () async {
     final ana = await debts.contactNamed(jar, 'Ana');
     await debts.lend(jarId: jar, contactId: ana, accountId: bank.id, amountMinor: 1000, date: '2026-10-01', locale: 'es');
-    final r = await debts.debtAccount(jar, ana, receivable: true, locale: 'es');
+    final r = (await debtsOf(ana, receivable: true)).single;
     await debts.repay(debt: r, accountId: bank.id, amountMinor: 1000, date: '2026-10-05');
     expect(await debts.outstandingSince(r.id), isNull);
-    await debts.lend(jarId: jar, contactId: ana, accountId: bank.id, amountMinor: 3000, date: '2026-11-15', locale: 'es');
+    // «Prestar más» a la misma deuda.
+    await debts.lend(jarId: jar, contactId: ana, accountId: bank.id, amountMinor: 3000, date: '2026-11-15', locale: 'es', intoDebtId: r.id);
+    expect(await debtsOf(ana, receivable: true), hasLength(1));
     expect(await debts.outstandingSince(r.id), '2026-11-15');
     expect(await debts.lentFrom(r.id), {bank.id: 4000});
   });
@@ -61,8 +72,8 @@ void main() {
     final luis = await debts.contactNamed(jar, 'Luis');
     await debts.lend(jarId: jar, contactId: luis, accountId: bank.id, amountMinor: 3000, date: '2026-11-01', locale: 'es');
     await debts.borrow(jarId: jar, contactId: luis, accountId: bank.id, amountMinor: 1000, date: '2026-11-01', locale: 'es');
-    final r = await debts.debtAccount(jar, luis, receivable: true, locale: 'es');
-    final p = await debts.debtAccount(jar, luis, receivable: false, locale: 'es');
+    final r = (await debtsOf(luis, receivable: true)).single;
+    final p = (await debtsOf(luis, receivable: false)).single;
     final before = await netWorth();
     await debts.forgive(debt: r, date: '2026-12-01', locale: 'es');
     await debts.forgive(debt: p, date: '2026-12-01', locale: 'es');
@@ -73,9 +84,75 @@ void main() {
     expect(kinds, {'expense', 'income'});
     final cats = await (db.select(db.categories)..where((c) => c.name.equals('Deudas perdonadas'))).get();
     expect(cats.map((c) => c.kind).toSet(), {'expense', 'income'});
-    // Renombrar a la persona renombra sus cuentas.
+    // Renombrar a la persona no toca el concepto de sus deudas.
     await debts.renameContact(luis, 'Luis M.', 'es');
-    final names = (await balances()).map((b) => b.account.name);
-    expect(names, containsAll(['Por cobrar: Luis M.', 'Por pagar: Luis M.']));
+    expect((await debts.watchContacts(jar).first).map((c) => c.name), contains('Luis M.'));
+    expect((await debtsOf(luis, receivable: true)).single.name, 'Préstamo');
+  });
+
+  test('varias deudas con la misma persona: cada una aparte y el total es la suma (y se compensan)', () async {
+    final miki = await debts.contactNamed(jar, 'Miki');
+    await debts.lend(jarId: jar, contactId: miki, accountId: bank.id, amountMinor: 3000, date: '2026-12-01', locale: 'es', concept: 'Restaurante');
+    await debts.lend(
+        jarId: jar, contactId: miki, accountId: bank.id, amountMinor: 2500, date: '2026-12-02', locale: 'es', concept: 'Pantalón Zara', dueDate: '2027-01-08');
+    var d = summarizeDebts(await debts.watchContacts(jar).first, await balances()).single;
+    expect(d.open.map((b) => b.account.name), ['Pantalón Zara', 'Restaurante'], reason: 'cada una aparte; primero la que vence');
+    expect((d.owedToMe, d.net, d.dueDate), (5500, 5500, '2027-01-08'));
+
+    // Le debo 20 (una deuda mía) y me debe 10 → le debo 10 en total.
+    final otro = await debts.contactNamed(jar, 'Otro');
+    await debts.borrow(jarId: jar, contactId: otro, accountId: bank.id, amountMinor: 2000, date: '2026-12-03', locale: 'es', concept: 'Gasolina');
+    await debts.lend(jarId: jar, contactId: otro, accountId: bank.id, amountMinor: 1000, date: '2026-12-04', locale: 'es', concept: 'Café');
+    d = summarizeDebts(await debts.watchContacts(jar).first, await balances()).firstWhere((x) => x.contact.id == otro);
+    expect((d.owedToMe, d.iOwe, d.net), (1000, 2000, -1000));
+
+    // Devolver una no toca la otra.
+    final rest = d.open.firstWhere((b) => b.account.name == 'Café');
+    await debts.repay(debt: rest.account, accountId: bank.id, amountMinor: 1000, date: '2026-12-05');
+    d = summarizeDebts(await debts.watchContacts(jar).first, await balances()).firstWhere((x) => x.contact.id == otro);
+    expect(d.open.map((b) => b.account.name), ['Gasolina']);
+    expect(d.closed.map((b) => b.account.name), ['Café']);
+  });
+
+  test('las deudas de antes («Por cobrar: Juan») pasan a llamarse por su concepto', () async {
+    final juan = await debts.contactNamed(jar, 'Juan');
+    final r = await debts.newDebtAccount(jar, juan, receivable: true, locale: 'es');
+    await (db.update(db.accounts)..where((a) => a.id.equals(r.id))).write(const AccountsCompanion(name: Value('Por cobrar: Juan')));
+    await repo.addTransfer(jarId: jar, fromAccountId: bank.id, toAccountId: r.id, amountMinor: 2294, currency: 'EUR', date: '2026-12-07', note: 'Khambra qahwa');
+    final p = await debts.newDebtAccount(jar, juan, receivable: false, locale: 'es');
+    await (db.update(db.accounts)..where((a) => a.id.equals(p.id))).write(const AccountsCompanion(name: Value('Por pagar: Juan')));
+    expect(await debts.migrateLegacyNames('es'), 2);
+    expect((await debtsOf(juan, receivable: true)).single.name, 'Khambra qahwa');
+    expect((await debtsOf(juan, receivable: false)).single.name, 'Deuda', reason: 'sin notas: el nombre por defecto');
+    expect(await debts.migrateLegacyNames('es'), 0, reason: 'solo una vez');
+  });
+
+  test('la devolución propone la cuenta de la que salió la deuda (o a la que llegó)', () async {
+    final cash = await (db.select(db.accounts)..where((a) => a.name.equals('Efectivo'))).getSingle();
+    final miki = await debts.contactNamed(jar, 'Miki');
+    await debts.lend(jarId: jar, contactId: miki, accountId: bank.id, amountMinor: 2294, date: '2026-12-07', locale: 'es', concept: 'Café');
+    await debts.borrow(jarId: jar, contactId: miki, accountId: cash.id, amountMinor: 500, date: '2026-12-07', locale: 'es');
+    final lent = (await debtsOf(miki, receivable: true)).single;
+    final owed = (await debtsOf(miki, receivable: false)).single;
+    expect(await debts.originAccount(lent), bank.id);
+    expect(await debts.originAccount(owed), cash.id);
+    // Una devolución no cambia de dónde salió.
+    await debts.repay(debt: lent, accountId: cash.id, amountMinor: 1000, date: '2026-12-08');
+    expect(await debts.originAccount(lent), bank.id);
+  });
+
+  test('cuenta predeterminada: la elegida; si no, la primera cuenta corriente (no el efectivo)', () async {
+    final accs = [for (final b in await balances()) b.account];
+    final cash = accs.firstWhere((a) => a.name == 'Efectivo');
+    expect(pickDefaultAccount(accs, null), bank.id, reason: 'Banco antes que Efectivo');
+    expect(pickDefaultAccount(accs, cash.id), cash.id);
+    expect(pickDefaultAccount(accs, 'ya-no-existe'), bank.id);
+    // Las deudas nunca son la predeterminada.
+    final p = await debts.contactNamed(jar, 'P');
+    await debts.lend(jarId: jar, contactId: p, accountId: bank.id, amountMinor: 100, date: '2026-12-07', locale: 'es');
+    final withDebt = [for (final b in await balances()) b.account];
+    final debt = withDebt.firstWhere((a) => Debts.isDebt(a));
+    expect(pickDefaultAccount(withDebt, debt.id), bank.id);
+    expect(pickDefaultAccount([cash], null), cash.id, reason: 'solo efectivo: el efectivo');
   });
 }

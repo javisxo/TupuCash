@@ -414,7 +414,7 @@ class _Ring extends StatelessWidget {
           ]),
         ),
         const SizedBox(height: 8),
-        Text(line.category.name, maxLines: 2, overflow: TextOverflow.ellipsis, textAlign: TextAlign.center, style: T.tx(13, FontWeight.w600, T.text)),
+        WordSafeText(line.category.name, style: T.tx(13, FontWeight.w600, T.text)),
         Text(fmt(line.spent), style: T.tx(14, FontWeight.w800, over ? T.expense : (expense ? T.warning : T.income))),
         Text(line.hasBudget ? fmt(line.available) : s.noLimit, style: T.tx(12, FontWeight.w600, T.textDim)),
       ]),

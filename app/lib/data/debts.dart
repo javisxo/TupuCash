@@ -39,29 +39,29 @@ class Debts {
       ? '${receivable ? 'Receivable' : 'Payable'}: $person'
       : '${receivable ? 'Por cobrar' : 'Por pagar'}: $person';
 
-  /// Cuenta «Por cobrar» o «Por pagar» de la persona (se crea la primera vez).
-  Future<Account> debtAccount(String jarId, String contactId, {required bool receivable, required String locale}) async {
-    final subtype = receivable ? 'receivable' : 'payable';
-    final existing = await (db.select(db.accounts)
-          ..where((a) => a.jarId.equals(jarId) & a.counterpartyId.equals(contactId) & a.subtype.equals(subtype) & a.deletedAt.isNull()))
-        .getSingleOrNull();
-    if (existing != null) return existing;
-    final contact = await (db.select(db.contacts)..where((c) => c.id.equals(contactId))).getSingle();
+  /// Nombre por defecto de una deuda sin concepto.
+  static String defaultConcept(bool receivable, String locale) =>
+      locale == 'en' ? (receivable ? 'Loan' : 'Debt') : (receivable ? 'Préstamo' : 'Deuda');
+
+  /// Una deuda nueva con la persona: su propia cuenta («Restaurante», «Pantalón»…), con su vencimiento e historial.
+  Future<Account> newDebtAccount(String jarId, String contactId,
+      {required bool receivable, required String locale, String concept = '', String? dueDate}) async {
     final jar = await (db.select(db.jars)..where((j) => j.id.equals(jarId))).getSingle();
+    final name = concept.trim().isEmpty ? defaultConcept(receivable, locale) : concept.trim();
     final id = await repo.createAccount(
       jarId: jarId,
-      name: accountName(contact.name, receivable, locale),
+      name: name,
       group: receivable ? 'asset' : 'liability',
       currency: jar.baseCurrency,
       icon: 'handshake',
       locale: locale,
     );
-    await (db.update(db.accounts)..where((a) => a.id.equals(id)))
-        .write(AccountsCompanion(subtype: Value(subtype), counterpartyId: Value(contactId)));
+    await (db.update(db.accounts)..where((a) => a.id.equals(id))).write(AccountsCompanion(
+        subtype: Value(receivable ? 'receivable' : 'payable'), counterpartyId: Value(contactId), dueDate: Value(dueDate)));
     return (db.select(db.accounts)..where((a) => a.id.equals(id))).getSingle();
   }
 
-  /// Le presto [amountMinor] a la persona desde [accountId].
+  /// Le presto [amountMinor] a la persona desde [accountId]: una deuda nueva con [concept], o más a [intoDebtId].
   Future<String> lend({
     required String jarId,
     required String contactId,
@@ -71,14 +71,18 @@ class Debts {
     required String locale,
     String note = '',
     String? dueDate,
+    String concept = '',
+    String? intoDebtId,
   }) async {
-    final debt = await debtAccount(jarId, contactId, receivable: true, locale: locale);
-    if (dueDate != null) await setDueDate(debt.id, dueDate);
+    final debt = intoDebtId != null
+        ? await (db.select(db.accounts)..where((a) => a.id.equals(intoDebtId))).getSingle()
+        : await newDebtAccount(jarId, contactId, receivable: true, locale: locale, concept: concept, dueDate: dueDate);
+    if (intoDebtId != null && dueDate != null) await setDueDate(debt.id, dueDate);
     return repo.addTransfer(jarId: jarId, fromAccountId: accountId, toAccountId: debt.id, amountMinor: amountMinor,
-        currency: debt.currency, date: date, note: note);
+        currency: debt.currency, date: date, note: note.isEmpty ? concept : note);
   }
 
-  /// La persona me presta [amountMinor], que llega a [accountId].
+  /// La persona me presta [amountMinor], que llega a [accountId]: una deuda nueva con [concept], o más a [intoDebtId].
   Future<String> borrow({
     required String jarId,
     required String contactId,
@@ -88,11 +92,40 @@ class Debts {
     required String locale,
     String note = '',
     String? dueDate,
+    String concept = '',
+    String? intoDebtId,
   }) async {
-    final debt = await debtAccount(jarId, contactId, receivable: false, locale: locale);
-    if (dueDate != null) await setDueDate(debt.id, dueDate);
+    final debt = intoDebtId != null
+        ? await (db.select(db.accounts)..where((a) => a.id.equals(intoDebtId))).getSingle()
+        : await newDebtAccount(jarId, contactId, receivable: false, locale: locale, concept: concept, dueDate: dueDate);
+    if (intoDebtId != null && dueDate != null) await setDueDate(debt.id, dueDate);
     return repo.addTransfer(jarId: jarId, fromAccountId: debt.id, toAccountId: accountId, amountMinor: amountMinor,
-        currency: debt.currency, date: date, note: note);
+        currency: debt.currency, date: date, note: note.isEmpty ? concept : note);
+  }
+
+  /// Cambiar el concepto o el vencimiento de una deuda.
+  Future<void> editDebt(String accountId, {required String concept, required String? dueDate}) =>
+      (db.update(db.accounts)..where((a) => a.id.equals(accountId)))
+          .write(AccountsCompanion(name: Value(concept.trim()), dueDate: Value(dueDate), updatedAt: Value(nowMs())));
+
+  /// Las deudas de antes (una por persona, «Por cobrar: Juan») pasan a llamarse por su concepto: la nota de su primer
+  /// movimiento, o «Préstamo»/«Deuda». Solo toca las que siguen con el nombre automático.
+  Future<int> migrateLegacyNames(String locale) async {
+    final legacy = RegExp(r'^(Por cobrar|Por pagar|Receivable|Payable): ');
+    final accs = await (db.select(db.accounts)..where((a) => a.subtype.isIn(['receivable', 'payable']) & a.deletedAt.isNull())).get();
+    var n = 0;
+    for (final a in accs.where((a) => legacy.hasMatch(a.name))) {
+      final first = await db.customSelect(
+        "SELECT t.note AS note FROM transaction_lines l JOIN transactions t ON t.id = l.transaction_id "
+        "WHERE l.account_id = ? AND t.deleted_at IS NULL AND l.deleted_at IS NULL AND TRIM(t.note) <> '' "
+        'ORDER BY t.date, t.created_at LIMIT 1',
+        variables: [Variable.withString(a.id)],
+      ).getSingleOrNull();
+      final name = first?.read<String>('note').trim() ?? defaultConcept(a.subtype == 'receivable', locale);
+      await (db.update(db.accounts)..where((x) => x.id.equals(a.id))).write(AccountsCompanion(name: Value(name), updatedAt: Value(nowMs())));
+      n++;
+    }
+    return n;
   }
 
   /// Devolución (parcial o total): me devuelven a [accountId] o devuelvo desde [accountId].
@@ -137,18 +170,9 @@ class Debts {
   Future<void> setDueDate(String accountId, String? date) => (db.update(db.accounts)..where((a) => a.id.equals(accountId)))
       .write(AccountsCompanion(dueDate: Value(date), updatedAt: Value(nowMs())));
 
-  /// Cambia el nombre de la persona y el de sus cuentas.
-  Future<void> renameContact(String contactId, String name, String locale) async {
-    final now = nowMs();
-    await db.transaction(() async {
-      await (db.update(db.contacts)..where((c) => c.id.equals(contactId))).write(ContactsCompanion(name: Value(name.trim()), updatedAt: Value(now)));
-      final accs = await (db.select(db.accounts)..where((a) => a.counterpartyId.equals(contactId))).get();
-      for (final a in accs) {
-        await (db.update(db.accounts)..where((x) => x.id.equals(a.id))).write(
-            AccountsCompanion(name: Value(accountName(name.trim(), a.subtype == 'receivable', locale)), updatedAt: Value(now)));
-      }
-    });
-  }
+  /// Cambia el nombre de la persona (las deudas conservan su concepto).
+  Future<void> renameContact(String contactId, String name, String locale) =>
+      (db.update(db.contacts)..where((c) => c.id.equals(contactId))).write(ContactsCompanion(name: Value(name.trim()), updatedAt: Value(nowMs())));
 
   /// Fecha desde la que se debe lo pendiente: el primer movimiento después de la última vez que estuvo a cero.
   Future<String?> outstandingSince(String accountId) async {
@@ -188,6 +212,24 @@ class Debts {
     return (acc.name, rate);
   }
 
+  /// La cuenta de la que salió (o a la que llegó) la mayor parte de la deuda: la que se propone al devolverla o al
+  /// añadir más. Solo cuentas normales que sigan existiendo.
+  Future<String?> originAccount(Account debt) async {
+    final out = debt.subtype == 'receivable';
+    final rows = await db.customSelect(
+      '''
+      SELECT o.account_id AS a, SUM(ABS(o.amount_minor)) AS v FROM transaction_lines l
+      JOIN transactions t ON t.id = l.transaction_id
+      JOIN transaction_lines o ON o.transaction_id = t.id AND o.id <> l.id AND o.account_id IS NOT NULL AND o.deleted_at IS NULL
+      JOIN accounts a ON a.id = o.account_id AND a.deleted_at IS NULL AND a.subtype NOT IN ('receivable', 'payable')
+      WHERE l.account_id = ? AND l.amount_minor ${out ? '>' : '<'} 0 AND t.deleted_at IS NULL AND l.deleted_at IS NULL
+      GROUP BY o.account_id ORDER BY v DESC LIMIT 1
+      ''',
+      variables: [Variable.withString(debt.id)],
+    ).getSingleOrNull();
+    return rows?.read<String>('a');
+  }
+
   /// Desde qué cuentas salió lo prestado (para el coste de oportunidad).
   Future<Map<String, int>> lentFrom(String receivableId) async {
     final rows = await db.customSelect(
@@ -204,40 +246,39 @@ class Debts {
   }
 }
 
-/// Lo que hay con una persona: lo que me debe, lo que le debo y el neto (se compensan).
+/// Lo que hay con una persona o entidad: cada deuda por separado y el neto (lo que te debe menos lo que le debes).
 class PersonDebt {
   final Contact contact;
-  final AccountBalance? receivable;
-  final AccountBalance? payable;
-  const PersonDebt(this.contact, this.receivable, this.payable);
 
-  int get owedToMe => receivable?.balanceMinor ?? 0;
-  int get iOwe => -(payable?.balanceMinor ?? 0);
+  /// Todas sus deudas (cuentas «por cobrar» y «por pagar»), pendientes y saldadas.
+  final List<AccountBalance> debts;
+  const PersonDebt(this.contact, this.debts);
+
+  static bool _receivable(AccountBalance b) => b.account.subtype == 'receivable';
+
+  int get owedToMe => debts.where(_receivable).fold(0, (a, b) => a + b.balanceMinor);
+  int get iOwe => -debts.where((b) => !_receivable(b)).fold(0, (a, b) => a + b.balanceMinor);
   int get net => owedToMe - iOwe;
-  bool get settled => owedToMe == 0 && iOwe == 0;
+  bool get settled => debts.every((b) => b.balanceMinor == 0);
+
+  /// Pendientes, primero las que vencen antes.
+  List<AccountBalance> get open => debts.where((b) => b.balanceMinor != 0).toList()
+    ..sort((a, b) => (a.account.dueDate ?? '9999').compareTo(b.account.dueDate ?? '9999'));
+  List<AccountBalance> get closed => debts.where((b) => b.balanceMinor == 0).toList();
 
   /// La fecha límite más próxima de lo que sigue pendiente.
-  String? get dueDate {
-    final dates = [
-      if (owedToMe != 0) receivable?.account.dueDate,
-      if (iOwe != 0) payable?.account.dueDate,
-    ].whereType<String>().toList()
-      ..sort();
-    return dates.firstOrNull;
-  }
+  String? get dueDate => (open.map((b) => b.account.dueDate).whereType<String>().toList()..sort()).firstOrNull;
 
   bool overdue(String today) => dueDate != null && dueDate!.compareTo(today) < 0;
 }
 
-/// Agrupa las cuentas de deuda por persona; primero las que tienen algo pendiente (las vencidas antes).
+/// Agrupa las deudas por persona; primero las que tienen algo pendiente (las vencidas antes).
 List<PersonDebt> summarizeDebts(List<Contact> contacts, List<AccountBalance> accounts) {
   final out = <PersonDebt>[];
   for (final c in contacts) {
-    AccountBalance? find(String subtype) =>
-        accounts.where((b) => b.account.counterpartyId == c.id && b.account.subtype == subtype).firstOrNull;
-    final r = find('receivable'), p = find('payable');
-    if (r == null && p == null) continue;
-    out.add(PersonDebt(c, r, p));
+    final mine = accounts.where((b) => b.account.counterpartyId == c.id && Debts.isDebt(b.account)).toList();
+    if (mine.isEmpty) continue;
+    out.add(PersonDebt(c, mine));
   }
   final today = dateKey(DateTime.now());
   int rank(PersonDebt d) => d.settled ? 2 : (d.overdue(today) ? 0 : 1);

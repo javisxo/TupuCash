@@ -1,0 +1,419 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:tupucash_core/tupucash_core.dart';
+
+import 'sync_api.dart';
+import 'sync_db.dart';
+
+/// Una dirección del servidor y la huella de su certificado propio (null si lo firma una autoridad conocida o es http).
+class ServerAddress {
+  final String url;
+  final String? pin;
+  const ServerAddress(this.url, this.pin);
+  Uri get uri => Uri.parse(url);
+  Map<String, Object?> toJson() => {'url': url, 'pin': pin};
+  factory ServerAddress.fromJson(Map<String, dynamic> j) => ServerAddress(j['url'] as String, j['pin'] as String?);
+  @override
+  bool operator ==(Object other) => other is ServerAddress && other.url == url && other.pin == pin;
+  @override
+  int get hashCode => Object.hash(url, pin);
+}
+
+/// Sesión con el servidor. Se guarda en un fichero propio (no en la base de datos), así no viaja en las copias de
+/// seguridad ni al exportar los datos.
+///
+/// Puede tener varias direcciones del **mismo servidor** (la de casa, la de la VPN, un dominio…), en orden de
+/// prioridad: cada vuelta usa la primera que responde. Cada una con su huella.
+class SyncSession {
+  final String url;
+  final String? pin;
+
+  /// Direcciones extra, por orden de prioridad (después de [url]).
+  final List<ServerAddress> more;
+  final String token;
+  final String userId, username, deviceId;
+  final bool isAdmin;
+
+  /// Identificador fijo del servidor (para comprobar que otra dirección es el mismo); null si el servidor no lo da.
+  final String? serverId;
+  const SyncSession(
+      {required this.url,
+      this.pin,
+      this.more = const [],
+      required this.token,
+      required this.userId,
+      required this.username,
+      required this.deviceId,
+      this.isAdmin = false,
+      this.serverId});
+
+  Uri get base => Uri.parse(url);
+  SyncApi api() => SyncApi(base, pin: pin, token: token);
+
+  List<ServerAddress> get addresses => [ServerAddress(url, pin), ...more];
+
+  /// La misma sesión con otras direcciones (la primera pasa a ser la principal).
+  SyncSession withAddresses(List<ServerAddress> list, {String? serverId}) => SyncSession(
+        url: list.first.url,
+        pin: list.first.pin,
+        more: list.skip(1).toList(),
+        token: token,
+        userId: userId,
+        username: username,
+        deviceId: deviceId,
+        isAdmin: isAdmin,
+        serverId: serverId ?? this.serverId,
+      );
+
+  /// Nodo de este dispositivo en los relojes (corto: va en cada campo).
+  String get node => deviceId.replaceAll('-', '').substring(0, 8);
+
+  Map<String, Object?> toJson() => {
+        'url': url,
+        'pin': pin,
+        'more': [for (final a in more) a.toJson()],
+        'token': token,
+        'userId': userId,
+        'username': username,
+        'deviceId': deviceId,
+        'isAdmin': isAdmin,
+        'serverId': serverId,
+      };
+  factory SyncSession.fromJson(Map<String, dynamic> j) => SyncSession(
+        url: j['url'] as String,
+        pin: j['pin'] as String?,
+        more: [for (final a in (j['more'] as List? ?? const [])) ServerAddress.fromJson((a as Map).cast<String, dynamic>())],
+        token: j['token'] as String,
+        userId: j['userId'] as String,
+        username: j['username'] as String? ?? '',
+        deviceId: j['deviceId'] as String,
+        isAdmin: j['isAdmin'] == true,
+        serverId: j['serverId'] as String?,
+      );
+
+  /// A partir de la respuesta de login/setup/register.
+  factory SyncSession.fromLogin(Uri base, String? pin, Map<String, dynamic> r, {String? serverId}) {
+    final u = (r['user'] as Map).cast<String, dynamic>();
+    return SyncSession(
+      url: base.toString(),
+      pin: pin,
+      token: r['token'] as String,
+      userId: u['id'] as String,
+      username: u['username'] as String? ?? '',
+      deviceId: r['deviceId'] as String,
+      isAdmin: u['isAdmin'] == true,
+      serverId: serverId,
+    );
+  }
+
+  static Future<SyncSession?> load(File f) async {
+    try {
+      if (!await f.exists()) return null;
+      return SyncSession.fromJson(jsonDecode(await f.readAsString()) as Map<String, dynamic>);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> save(File f) async {
+    await f.parent.create(recursive: true);
+    final tmp = File('${f.path}.tmp');
+    await tmp.writeAsString(jsonEncode(toJson()), flush: true);
+    await tmp.rename(f.path);
+  }
+
+  /// El cliente de la primera dirección que responde (en orden). Con una sola, sin probar antes.
+  Future<({SyncApi api, String url})> reachableApi() async {
+    final list = addresses;
+    if (list.length == 1) return (api: api(), url: url);
+    SyncError? last;
+    for (final a in list) {
+      final probe = SyncApi(a.uri, pin: a.pin, token: token, timeout: const Duration(seconds: 6), connectTimeout: const Duration(seconds: 4));
+      try {
+        final info = await probe.call('GET', '/api/info');
+        // Otra dirección que responde pero es OTRO servidor (otros datos): no se usa.
+        final id = info['serverId'] as String?;
+        if (serverId != null && id != null && id != serverId) {
+          last = const SyncError(0, 'other_server');
+          continue;
+        }
+        return (api: SyncApi(a.uri, pin: a.pin, token: token), url: a.url);
+      } on SyncError catch (e) {
+        last = e;
+      }
+    }
+    throw last ?? const SyncError(0, 'offline');
+  }
+}
+
+/// Resultado de una vuelta de sincronización.
+class SyncReport {
+  int pulled = 0, applied = 0, pushed = 0, rejected = 0;
+  final Set<String> tables = {};
+
+  /// Filas bajadas y subidas por tabla (para el registro de depuración).
+  final Map<String, int> pulledBy = {}, pushedBy = {};
+
+  /// Motivos de los rechazos del servidor.
+  final Map<String, int> rejectedBy = {};
+
+  /// El servidor volvió a una copia anterior: se le volvió a subir todo lo de aquí.
+  bool reseeded = false;
+
+  /// Tiempo esperando al servidor (red incluida), en ms: el resto es trabajo del dispositivo.
+  int serverMs = 0;
+
+  /// El servidor rechazó cambios porque la hora de este dispositivo va adelantada: se quedan pendientes.
+  bool clockAhead = false;
+  bool get prefsChanged => tables.contains(SyncDb.prefs);
+  @override
+  String toString() => 'SyncReport(pulled $pulled, applied $applied, pushed $pushed, rejected $rejected)';
+}
+
+/// Una vuelta de sincronización: primero baja lo nuevo del servidor y lo fusiona; después sube lo cambiado aquí.
+///
+/// **Fusión campo a campo**: cada campo lleva un reloj (HLC). El de un cambio hecho aquí sale de `updated_at` de la
+/// fila (cuándo se editó, no cuándo se sincroniza), así un móvil que estuvo días sin conexión no pisa lo que se cambió
+/// después en otro. Gana el reloj mayor.
+class SyncEngine {
+  final SyncDb sdb;
+  final SyncApi api;
+  final String userId;
+  final HlcClock clock;
+
+  /// Hucha de prácticas de las guías: nunca se sube.
+  final String? practiceJar;
+
+  SyncEngine(this.sdb, this.api, {required this.userId, required String node, this.practiceJar, int Function()? now})
+      : clock = HlcClock(node, now: now);
+
+  static const pageSize = 2000, pushBatch = 1000;
+
+  /// Campos que solo dicen cuándo y quién guardó: si es lo único que cambió, la fila no ha cambiado de verdad.
+  static const _bookkeeping = {'updated_at', 'updated_by'};
+
+  Future<SyncReport> run({void Function(String phase, int done)? progress}) async {
+    final rep = SyncReport();
+    await _pull(rep, progress);
+    await _push(rep, progress);
+    await sdb.setMeta('lastSync', DateTime.now().millisecondsSinceEpoch.toString());
+    if (rep.tables.isNotEmpty) sdb.notify(rep.tables);
+    return rep;
+  }
+
+  // ───────────── Bajar ─────────────
+
+  Future<void> _pull(SyncReport rep, void Function(String, int)? progress) async {
+    var cursors = <String, int>{
+      for (final e in ((jsonDecode(await sdb.meta('cursors') ?? '{}') as Map)).entries) e.key as String: (e.value as num).toInt(),
+    };
+    var first = true;
+    while (true) {
+      final t0 = DateTime.now().millisecondsSinceEpoch;
+      final page = await api.pull(cursors, limit: pageSize);
+      rep.serverMs += DateTime.now().millisecondsSinceEpoch - t0;
+      if (first) {
+        first = false;
+        final stored = await sdb.meta('epoch');
+        if (page.epoch != null && stored != null && page.epoch != stored) {
+          // El servidor recuperó una copia: le faltan cosas y sus números de orden volvieron atrás. Se le sube todo lo
+          // de aquí (con sus relojes: gana lo más reciente campo a campo) y se vuelve a bajar desde el principio.
+          await _reseed(rep);
+          await sdb.setMeta('epoch', page.epoch!);
+          cursors = {};
+          await sdb.setMeta('cursors', '{}');
+          continue;
+        }
+        if (page.epoch != null && stored == null) await sdb.setMeta('epoch', page.epoch!);
+      }
+      final next = page.cursors;
+      await sdb.applying(() async {
+        await _apply(page.changes, rep);
+        await sdb.setMeta('cursors', jsonEncode(next));
+      });
+      rep.pulled += page.changes.length;
+      progress?.call('pull', rep.pulled);
+      cursors = next;
+      if (!page.more || page.changes.isEmpty) break;
+    }
+  }
+
+  Future<void> _apply(List<SyncChange> changes, SyncReport rep) async {
+    final known = {...sdb.dataTables, SyncDb.prefs};
+    final byTable = <String, List<SyncChange>>{};
+    for (final c in changes) {
+      if (!known.contains(c.table)) continue; // de una versión más nueva de la app: se ignora
+      if (c.table == SyncDb.prefs ? (c.scope != Scope.user(userId) || !isSyncedPref(c.id)) : !Scope.isJar(c.scope)) continue;
+      // Una fila que dice ser de otra hucha que la de su alcance no se acepta.
+      if (c.table != SyncDb.prefs) {
+        final jar = Scope.idOf(c.scope);
+        final own = c.table == 'jars' ? c.id : c.row.data['jar_id'];
+        if (own != null && own != jar) continue;
+        if (jar == practiceJar) continue;
+      }
+      (byTable[c.table] ??= []).add(c);
+    }
+    final stmts = <Stmt>[];
+    for (final MapEntry(key: table, value: list) in byTable.entries) {
+      final ids = [for (final c in list) c.id];
+      final shadows = await sdb.shadows(table, ids);
+      final locals = await sdb.localRows(table, ids);
+      final pending = await sdb.pendingIds(table, ids);
+      rep.pulledBy[table] = (rep.pulledBy[table] ?? 0) + list.length;
+      for (final c in list) {
+        for (final v in c.row.clock.values) {
+          clock.observe(Hlc.parse(v));
+        }
+        final shadow = shadows[c.id];
+        final server = mergeRows(shadow, c.row).row;
+        Map<String, Object?> result;
+        if (!pending.contains(c.id)) {
+          result = server.data;
+        } else if (shadow == null) {
+          // Creada aquí sin sincronizar y el servidor ya la tiene (p. ej. el mismo programado generado en dos
+          // dispositivos con el mismo ID): manda la del servidor.
+          result = server.data;
+          stmts.add(sdb.dequeueStmt(table, c.id, 1 << 62));
+        } else {
+          // Con cambios locales pendientes: por campo, gana el más reciente (lo local se subirá después).
+          final local = _localRow(table, locals[c.id], shadow);
+          result = mergeRows(local, c.row).row.data;
+        }
+        final write = await sdb.localWriteStmt(table, c.id, result, locals[c.id]);
+        if (write != null) {
+          stmts.add(write);
+          rep.applied++;
+          rep.tables.add(table);
+        }
+        shadows[c.id] = server;
+        stmts.add(sdb.shadowStmt(table, c.id, server));
+      }
+    }
+    await sdb.runAll(stmts);
+  }
+
+  Future<void> _reseed(SyncReport rep) async {
+    rep.reseeded = true;
+    await sdb.enqueueAll();
+    await sdb.enqueueShadows();
+    await _push(rep, null, force: true);
+  }
+
+  // ───────────── Subir ─────────────
+
+  /// [force]: subir cada fila aunque coincida con la copia acordada (tras recuperar el servidor una copia).
+  Future<void> _push(SyncReport rep, void Function(String, int)? progress, {bool force = false}) async {
+    while (true) {
+      final entries = await sdb.queue(pushBatch);
+      if (entries.isEmpty) break;
+      final byTable = <String, List<QueueEntry>>{};
+      for (final e in entries) {
+        (byTable[e.table] ??= []).add(e);
+      }
+      final send = <(QueueEntry, SyncChange, Shadow?)>[];
+      final drop = <QueueEntry>[];
+      final resets = <Stmt>[];
+      for (final MapEntry(key: table, value: list) in byTable.entries) {
+        final ids = [for (final e in list) e.id];
+        final locals = await sdb.localRows(table, ids);
+        final shadows = await sdb.shadows(table, ids);
+        for (final e in list) {
+          final String scope;
+          if (table == SyncDb.prefs) {
+            if (!isSyncedPref(e.id)) {
+              drop.add(e);
+              continue;
+            }
+            scope = Scope.user(userId);
+          } else {
+            if (e.jar == null || e.jar!.isEmpty || e.jar == practiceJar) {
+              drop.add(e);
+              continue;
+            }
+            scope = Scope.jar(e.jar!);
+          }
+          final shadow = shadows[e.id];
+          if (locals[e.id] == null && (shadow == null || (shadow.data[purgedField] == 1 && !force))) {
+            drop.add(e); // creada y borrada sin llegar a subir, o ya borrada en el servidor
+            continue;
+          }
+          // Tras recuperar el servidor una copia, lo ya borrado aquí se le vuelve a mandar tal cual (con su reloj).
+          final row = force && locals[e.id] == null && shadow != null ? shadow : _localRow(table, locals[e.id], shadow);
+          // Sin cambios, o solo la fecha de modificación (algo que se volvió a guardar igual): no se sube, y aquí se
+          // deja la fecha que tiene el servidor (así todos los dispositivos siguen siendo idénticos).
+          final diff = shadow == null ? const <String>[] : changedFields(shadow.data, row.data);
+          if (!force && shadow != null && diff.every(_bookkeeping.contains)) {
+            drop.add(e);
+            if (diff.isNotEmpty && table != SyncDb.prefs) {
+              resets.add(('UPDATE "$table" SET ${[for (final f in diff) '"$f" = ?'].join(', ')} WHERE id = ?', [for (final f in diff) shadow.data[f], e.id]));
+            }
+            continue;
+          }
+          send.add((e, SyncChange(scope: scope, table: table, id: e.id, row: row), shadow));
+        }
+      }
+      var rejected = const <SyncRejection>[];
+      if (send.isNotEmpty) {
+        final t0 = DateTime.now().millisecondsSinceEpoch;
+        final r = await api.push([for (final s in send) s.$2]);
+        rep.serverMs += DateTime.now().millisecondsSinceEpoch - t0;
+        rejected = r.rejected;
+      }
+      final bad = {for (final r in rejected) '${r.table}/${r.id}': r.reason};
+      for (final r in rejected) {
+        rep.rejectedBy[r.reason] = (rep.rejectedBy[r.reason] ?? 0) + 1;
+      }
+      final stmts = <Stmt>[];
+      for (final (e, change, shadow) in send) {
+        final reason = bad['${e.table}/${e.id}'];
+        // Hora adelantada: el cambio no se pierde, se queda pendiente hasta que se corrija la hora.
+        if (reason == 'clock_ahead') {
+          rep.clockAhead = true;
+          continue;
+        }
+        if (reason == null) {
+          stmts.add(sdb.shadowStmt(e.table, e.id, mergeRows(shadow, change.row).row));
+          rep.pushedBy[e.table] = (rep.pushedBy[e.table] ?? 0) + 1;
+        }
+        stmts.add(sdb.dequeueStmt(e.table, e.id, e.n));
+      }
+      for (final e in drop) {
+        stmts.add(sdb.dequeueStmt(e.table, e.id, e.n));
+      }
+      await sdb.db.transaction(() => sdb.runAll(stmts));
+      if (resets.isNotEmpty) await sdb.applying(() => sdb.runAll(resets));
+      rep.pushed += send.length - rejected.length;
+      rep.rejected += rejected.length;
+      // Lo rechazado por la hora se queda en la cola: se reintenta en la próxima vuelta (no en bucle ahora).
+      if (rep.clockAhead) break;
+      if (rejected.isNotEmpty) await sdb.setMeta('lastRejected', jsonEncode([for (final r in rejected.take(20)) r.toJson()]));
+      progress?.call('push', rep.pushed);
+    }
+  }
+
+  /// La versión local de una fila con sus relojes: los campos que no cambiaron desde [shadow] conservan su reloj; los
+  /// cambiados llevan el de cuándo se editó la fila (`updated_at`), siempre posterior al que tenían.
+  SyncRow _localRow(String table, Map<String, Object?>? local, Shadow? shadow) {
+    final now = clock.now();
+    final data = local ?? {purgedField: 1, if (table != SyncDb.prefs) 'deleted_at': shadow?.data['deleted_at'] ?? now};
+    // Cuándo se editó; nunca más tarde que ahora (si el móvil tuvo la hora adelantada, al corregirla no queda un
+    // reloj del futuro que ganaría siempre).
+    final updated = local == null ? now : ((local['updated_at'] as int?) ?? now);
+    final edited = updated > now ? now : updated;
+    final changed = changedFields(shadow?.data, data).toSet();
+    final clocks = <String, String>{};
+    for (final f in data.keys) {
+      final old = shadow?.clock[f];
+      if (!changed.contains(f) && old != null) {
+        clocks[f] = old;
+        continue;
+      }
+      var c = Hlc(edited, 0, clock.node);
+      final prev = old == null ? null : Hlc.parse(old);
+      if (prev != null && c.compareTo(prev) <= 0) c = Hlc(prev.millis, prev.counter + 1, clock.node);
+      clocks[f] = c.toString();
+    }
+    return SyncRow(data, clocks);
+  }
+}

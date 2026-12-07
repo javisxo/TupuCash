@@ -98,6 +98,8 @@ class SettingsNotifier extends Notifier<AppSettings> {
     final jars = await _repo.watchJars().first;
     final jar = jars.where((j) => j.id == p['jar']).firstOrNull ?? jars.where((j) => j.id == state.jarId).firstOrNull ?? jars.firstOrNull;
     final color = jar == null ? null : await _repo.jarColor(jar.id);
+    // La hucha guardada ya no existe (p. ej. se quitó al quedarse con lo del servidor): se apunta la que queda abierta.
+    if (jar != null && p['jar'] != jar.id) await _repo.setPref('jar', jar.id);
     final privacy = p['privacy'] == '1';
     Money.hidden = privacy;
     state = state.copyWith(
@@ -152,6 +154,53 @@ final accountsProvider = StreamProvider<List<AccountBalance>>(
     (ref) => ref.watch(repositoryProvider).watchAccounts(ref.watch(currentJarIdProvider)));
 
 final debtsProvider = Provider<Debts>((ref) => Debts(ref.watch(repositoryProvider)));
+
+/// La cuenta predeterminada de la hucha: la elegida en Ajustes o, si no hay, la primera cuenta corriente que se creó
+/// (no el efectivo). Se usa cuando nada indica otra (la cuenta de la categoría, la de la deuda, la elegida a mano).
+String? pickDefaultAccount(List<Account> accounts, String? chosen) {
+  final usable = accounts.where((a) => !Debts.isDebt(a) && !a.hidden).toList();
+  if (chosen != null && usable.any((a) => a.id == chosen)) return chosen;
+  final current = usable.where((a) => a.group == 'available').toList()
+    ..sort((a, b) => a.createdAt != b.createdAt ? a.createdAt.compareTo(b.createdAt) : a.sortOrder.compareTo(b.sortOrder));
+  return (current.where((a) => a.icon != 'cash').firstOrNull ?? current.firstOrNull ?? usable.firstOrNull)?.id;
+}
+
+/// Clave (por hucha) de la cuenta predeterminada elegida. Viaja entre tus dispositivos, como la última cuenta usada.
+String defaultAccountKey(String jarId) => 'defaultAccount:$jarId';
+
+/// La cuenta predeterminada elegida en la hucha en uso (null: ninguna elegida). Se lee una vez por hucha y se
+/// actualiza al elegirla.
+class ChosenDefaultAccount extends Notifier<String?> {
+  int _gen = 0;
+
+  @override
+  String? build() {
+    final jar = ref.watch(currentJarIdProvider);
+    _load(jar, ++_gen);
+    return null;
+  }
+
+  Future<void> _load(String jar, int gen) async {
+    try {
+      final v = (await ref.read(repositoryProvider).readPrefs())[defaultAccountKey(jar)];
+      if (gen == _gen && ref.mounted) state = v == null || v.isEmpty ? null : v;
+    } catch (_) {}
+  }
+
+  Future<void> set(String accountId) {
+    _gen++; // lo que estuviera cargando ya no vale
+    state = accountId;
+    return ref.read(repositoryProvider).setPref(defaultAccountKey(ref.read(currentJarIdProvider)), accountId);
+  }
+}
+
+final chosenDefaultAccountProvider = NotifierProvider<ChosenDefaultAccount, String?>(ChosenDefaultAccount.new);
+
+/// Id de la cuenta predeterminada de la hucha en uso (null si aún no hay cuentas).
+final defaultAccountIdProvider = Provider<String?>((ref) => pickDefaultAccount(
+    [for (final b in ref.watch(accountsProvider).value ?? const <AccountBalance>[]) b.account],
+    ref.watch(chosenDefaultAccountProvider)));
+
 
 final contactsProvider = StreamProvider<List<Contact>>(
     (ref) => ref.watch(debtsProvider).watchContacts(ref.watch(currentJarIdProvider)));

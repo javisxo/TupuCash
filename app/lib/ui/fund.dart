@@ -8,6 +8,7 @@ import '../data/investments.dart';
 import '../data/price_source.dart';
 import '../l10n/strings.dart';
 import '../state/providers.dart';
+import 'balance.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
@@ -293,7 +294,7 @@ class _PortfolioPanelState extends ConsumerState<PortfolioPanel> {
     final r = await showOptionsSheet<String>(context, title: x.asset.name, options: [
       (label: s.allocationOf(x.position.allocationPct), sub: s.allocationHint, trailing: null, value: 'alloc', selected: false),
       (label: s.removePosition, sub: s.removePositionHint, trailing: null, value: 'remove', selected: false),
-    ]);
+    ], icons: const {'alloc': Icons.pie_chart_rounded, 'remove': Icons.remove_circle_outline_rounded}, danger: const {'remove'});
     if (!mounted) return;
     if (r == 'alloc') {
       final v = await askText(context, title: s.allocationTitle(x.asset.name), initial: '${x.position.allocationPct}', hint: '%');
@@ -685,12 +686,10 @@ class _ContributionPageState extends ConsumerState<ContributionPage> {
     final accounts = (ref.watch(accountsProvider).value ?? const []).map((b) => b.account).where((x) => x.id != widget.fund.id).toList();
     Widget pick(String label, String? value, ValueChanged<String?> onChanged, {String? exclude}) => Padding(
           padding: const EdgeInsets.only(top: 12),
-          child: DropdownButtonFormField<String>(
-            initialValue: value,
-            isExpanded: true,
-            dropdownColor: T.surf2,
-            decoration: InputDecoration(labelText: label),
-            items: [for (final x in accounts) if (x.id != exclude) DropdownMenuItem(value: x.id, child: Text(x.name))],
+          child: AccountPickerField(
+            label: label,
+            value: value,
+            include: (x) => x.id != exclude && accounts.any((y) => y.id == x.id),
             onChanged: onChanged,
           ),
         );

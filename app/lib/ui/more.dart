@@ -1,18 +1,28 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../core/debug_log.dart';
 import '../data/updates.dart' show appVersion;
 import '../l10n/strings.dart';
+import '../l10n/sync_strings.dart';
 import '../l10n/tutorial_strings.dart';
 import '../state/providers.dart';
+import '../state/sync_provider.dart';
 import 'backup_page.dart';
 import 'categories.dart';
 import 'csv_import_page.dart';
+import 'debug_log_ui.dart';
+import 'balance.dart' show showAccountPicker;
+import '../data/repository.dart' show AccountBalance;
 import 'debts.dart';
+import '../data/debts.dart' show Debts;
 import 'jar_picker.dart';
+import 'options_search.dart';
+import 'quick_entry.dart' show quickEntryOptionsProvider;
 import 'lock.dart';
 import 'reminders_page.dart';
 import 'schedules.dart';
+import 'sync_page.dart';
 import 'theme.dart';
 import 'tutorial.dart';
 import 'txn_pages.dart';
@@ -31,6 +41,32 @@ Widget moreRow(IconData icon, String label, String? sub, VoidCallback? onTap, {W
       onTap: onTap,
     );
 
+/// «Cuenta predeterminada» de la hucha (en Más y en Ajustes): la que se pone cuando nada indica otra.
+class DefaultAccountRow extends ConsumerWidget {
+  const DefaultAccountRow({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final s = context.s;
+    final jar = ref.watch(currentJarProvider);
+    final id = ref.watch(defaultAccountIdProvider);
+    final accounts = ref.watch(accountsProvider).value ?? const <AccountBalance>[];
+    final name = accounts.where((b) => b.account.id == id).firstOrNull?.account.name;
+    return moreRow(Icons.account_balance_wallet_rounded, s.jarDefaultAccount, name == null ? s.jarDefaultAccountNone : s.jarDefaultAccountSub(name),
+        jar == null || name == null
+            ? null
+            : () async {
+                final r = await showAccountPicker(context, ref,
+                    title: s.jarDefaultAccount, selected: id, include: (a) => !Debts.isDebt(a));
+                if (r == null || r.isEmpty) return;
+                await ref
+                    .read(chosenDefaultAccountProvider.notifier)
+                    .set(r)
+                    .catchError((Object e, StackTrace st) => DebugLog.error('ajustes', e, st));
+              });
+  }
+}
+
 /// Pestaña Más: accesos directos arriba, lo de la hucha y la app debajo. Los ajustes, en su propia pantalla.
 class MorePage extends ConsumerWidget {
   const MorePage({super.key});
@@ -45,20 +81,28 @@ class MorePage extends ConsumerWidget {
     void push(Widget Function() page) => Navigator.push(context, appPageRoute(builder: (_) => page()));
 
     final shortcuts = <(String, IconData, String, VoidCallback)>[
+      // De lo que más se usa a lo que menos; la Papelera, al final.
+      ('more.search', Icons.search_rounded, s.searchShort, () => push(() => const SearchPage())),
       if (!simple) ('more.schedules', Icons.event_repeat_rounded, s.schedules, () => push(() => const SchedulesPage())),
       if (!simple) ('more.debts', Icons.handshake_rounded, s.debtsShort, () => push(() => const DebtsPage())),
       ('more.categories', Icons.category_rounded, s.categories, () => push(() => const CategoriesPage())),
-      ('more.search', Icons.search_rounded, s.searchShort, () => push(() => const SearchPage())),
-      ('more.trash', Icons.delete_sweep_rounded, s.trash, () => push(() => const TrashPage())),
       ('more.backup', Icons.backup_rounded, s.backupShort, () => push(() => const BackupPage())),
+      ('more.trash', Icons.delete_sweep_rounded, s.trash, () => push(() => const TrashPage())),
     ];
 
     return SafeArea(
       bottom: false,
       child: ListView(padding: const EdgeInsets.fromLTRB(16, 14, 16, 24), children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(4, 4, 4, 14),
-          child: Text(s.more, style: T.tx(26, FontWeight.w800, T.text).copyWith(letterSpacing: -0.5)),
+          padding: const EdgeInsets.fromLTRB(4, 4, 0, 14),
+          child: Row(children: [
+            Expanded(child: Text(s.more, style: T.tx(26, FontWeight.w800, T.text).copyWith(letterSpacing: -0.5))),
+            GuideTarget('more.search.options', child: IconButton(
+              tooltip: s.optionsSearch,
+              icon: Icon(Icons.search_rounded, color: T.textDim),
+              onPressed: () => push(() => const OptionsSearchPage()),
+            )),
+          ]),
         ),
         LayoutBuilder(builder: (ctx, c) {
           final cols = c.maxWidth > 560 ? 6 : 3;
@@ -69,15 +113,18 @@ class MorePage extends ConsumerWidget {
               SizedBox(width: w, child: GuideTarget(id, child: _Shortcut(icon: icon, label: label, onTap: onTap))),
           ]);
         }),
+        const SizedBox(height: 10),
+        GuideTarget('more.sync', child: _SyncCard(onTap: () => push(() => const SyncPage()))),
         if (jar != null) ...[
           SectionLabel('${s.jar} · ${jar.name}'),
           Panel(
             padding: const EdgeInsets.symmetric(vertical: 6),
             child: Column(children: [
               moreRow(Icons.swap_horiz_rounded, s.changeJar, s.yourJars, () => showJarPicker(context, ref)),
-              moreRow(Icons.savings_rounded, s.manageJars, '${jars.length}', () => push(() => const JarsPage())),
+              const GuideTarget('more.defaultAccount', child: DefaultAccountRow()),
               if (!simple) moreRow(Icons.sell_rounded, s.tagsAndPayees, null, () => push(() => const TagsPayeesPage())),
               if (!simple) GuideTarget('more.import', child: moreRow(Icons.download_rounded, s.importTitle, s.importSub, () => push(() => const ImportPage()))),
+              moreRow(Icons.savings_rounded, s.manageJars, '${jars.length}', () => push(() => const JarsPage())),
             ]),
           ),
         ],
@@ -92,6 +139,57 @@ class MorePage extends ConsumerWidget {
         const SizedBox(height: 24),
         Center(child: Text('TupuCash $appVersion · ${s.version}', style: T.tx(12, FontWeight.w500, T.textFaint))),
       ]),
+    );
+  }
+}
+
+/// Sincronizar, a la vista en Más (junto a Copias): con su estado al momento.
+class _SyncCard extends ConsumerWidget {
+  final VoidCallback onTap;
+  const _SyncCard({required this.onTap});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final s = context.s;
+    final a = context.accent;
+    final st = ref.watch(syncProvider);
+    final icon = !st.connected
+        ? Icons.cloud_sync_rounded
+        : st.running
+            ? Icons.sync_rounded
+            : st.error != null
+                ? Icons.cloud_off_rounded
+                : Icons.cloud_done_rounded;
+    return Material(
+      color: T.surf1,
+      borderRadius: BorderRadius.circular(22),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
+          child: Row(children: [
+            Container(
+              width: 44,
+              height: 44,
+              decoration: BoxDecoration(color: a.container, borderRadius: BorderRadius.circular(15)),
+              child: Icon(icon, color: st.connected && st.error != null ? T.warning : a.color, size: 24),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(s.sync, style: T.tx(15, FontWeight.w700, T.text)),
+                const SizedBox(height: 2),
+                Text(syncStatusLine(s, st),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: T.tx(12, FontWeight.w500, st.connected && st.error != null ? T.warning : T.textDim)),
+              ]),
+            ),
+            Icon(Icons.chevron_right_rounded, color: T.textFaint),
+          ]),
+        ),
+      ),
     );
   }
 }
@@ -121,7 +219,7 @@ class _Shortcut extends StatelessWidget {
               child: Icon(icon, color: a.color, size: 24),
             ),
             const SizedBox(height: 8),
-            Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, textAlign: TextAlign.center, style: T.tx(13, FontWeight.w700, T.text)),
+            WordSafeText(label, maxLines: 1, style: T.tx(13, FontWeight.w700, T.text)),
           ]),
         ),
       ),
@@ -129,9 +227,12 @@ class _Shortcut extends StatelessWidget {
   }
 }
 
-/// Más → Ajustes: la hucha actual, avisos, seguridad y apariencia.
+/// Más → Ajustes: apariencia, modos, al apuntar, avisos, seguridad, la hucha actual, datos, actualizaciones y ayuda.
 class SettingsPage extends ConsumerWidget {
-  const SettingsPage({super.key});
+  /// Sección a la que llevar y resaltar al abrir (desde el buscador de Más): `appearance`, `modes`, `quick`,
+  /// `reminders`, `security`, `jar`, `data`, `updates`, `help`.
+  final String? focus;
+  const SettingsPage({super.key, this.focus});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -181,50 +282,11 @@ class SettingsPage extends ConsumerWidget {
 
     return Scaffold(
       appBar: AppBar(title: Text(s.settings, style: T.tx(20, FontWeight.w800, T.text)), backgroundColor: T.bg),
-      body: ListView(padding: const EdgeInsets.fromLTRB(16, 4, 16, 24), children: [
-        if (jar != null) ...[
-          SectionLabel('${s.thisJar} · ${jar.name}'),
-          Panel(
-            padding: const EdgeInsets.symmetric(vertical: 6),
-            child: Column(children: [
-              moreRow(Icons.edit_rounded, s.rename, jar.name, () async {
-                final name = await askText(context, title: s.rename, initial: jar.name);
-                if (name != null && name.isNotEmpty) await repo.renameJar(jar.id, name);
-              }),
-              if (!simple) moreRow(Icons.currency_exchange_rounded, s.currencies, '${s.mainCurrency}: ${jar.baseCurrency}', editRates),
-              if (!simple)
-                switchRow(Icons.autorenew_rounded, s.autoRates, s.autoRatesSub, repo.jarSetting(jar, 'autoRates') != false, (v) async {
-                  await repo.setJarSetting(jar.id, 'autoRates', v);
-                  if (v) await ref.read(investmentsProvider).refreshRates(force: true);
-                }),
-              if (!simple)
-                switchRow(Icons.trending_up_rounded, s.investmentAsExpense, s.investmentAsExpenseSub, repo.investmentAsExpenseOf(jar),
-                    (v) => repo.setInvestmentAsExpense(jar.id, v)),
-              moreRow(Icons.delete_outline_rounded, s.deleteJar, null, () => deleteJarConfirmed(context, ref, jar)),
-            ]),
-          ),
-        ],
-        SectionLabel(s.reminders),
-        Panel(
-          padding: const EdgeInsets.symmetric(vertical: 6),
-          child: moreRow(Icons.notifications_active_rounded, s.reminders, s.remindersSub,
-              () => Navigator.push(context, appPageRoute(builder: (_) => const RemindersPage()))),
-        ),
-        SectionLabel(s.security),
-        const GuideTarget('set.security', child: SecurityPanel()),
-        SectionLabel(s.yourData),
-        Panel(
-          padding: const EdgeInsets.symmetric(vertical: 6),
-          child: Column(children: [
-            GuideTarget('set.export', child: moreRow(Icons.ios_share_rounded, s.exportDataSettings, s.exportDataSettingsSub, () => shareFullBackup(ref))),
-            moreRow(Icons.settings_backup_restore_rounded, s.restoreDataSettings, s.restoreDataSettingsSub,
-                () => Navigator.push(context, appPageRoute(builder: (_) => const BackupPage()))),
-          ]),
-        ),
-        SectionLabel(s.updates),
-        const UpdatesPanel(),
+      // Desde el buscador, todo construido: así se puede bajar hasta la sección pedida aunque esté al final.
+      body: ListView(scrollCacheExtent: focus == null ? null : const ScrollCacheExtent.pixels(20000), padding: const EdgeInsets.fromLTRB(16, 4, 16, 24), children: [
+        // De lo que más se cambia a lo que menos; lo peligroso (borrar la hucha), al final de su sección.
         SectionLabel(s.appearance),
-        Panel(
+        Spotlight(id: 'appearance', focus: focus, child: Panel(
           padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(children: [
@@ -246,7 +308,12 @@ class SettingsPage extends ConsumerWidget {
               width: double.infinity,
               child: segmented([('es', 'Español'), ('en', 'English'), ('auto', s.auto)], settings.locale, notifier.setLocale),
             ),
-            Divider(height: 28, color: T.surf3),
+          ]),
+        )),
+        SectionLabel(s.modesSection),
+        Spotlight(id: 'modes', focus: focus, child: Panel(
+          padding: const EdgeInsets.fromLTRB(18, 6, 18, 6),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: Text(s.todaySummary, style: T.tx(15, FontWeight.w600, T.text)),
@@ -269,7 +336,79 @@ class SettingsPage extends ConsumerWidget {
               onChanged: notifier.setPrivacy,
             )),
           ]),
-        ),
+        )),
+        SectionLabel(s.quickEntrySection),
+        Spotlight(id: 'quick', focus: focus, child: Consumer(builder: (context, ref, _) {
+          final qe = ref.watch(quickEntryOptionsProvider);
+          final n = ref.read(quickEntryOptionsProvider.notifier);
+          return Panel(
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            child: Column(children: [
+              if (jar != null) const DefaultAccountRow(),
+              switchRow(Icons.edit_note_rounded, s.qeDraftsOpt, s.qeDraftsOptSub, qe.drafts, n.setDrafts),
+              switchRow(Icons.swipe_rounded, s.qeSwipeOpt, s.qeSwipeOptSub, qe.swipe, n.setSwipe),
+            ]),
+          );
+        })),
+        SectionLabel(s.reminders),
+        Spotlight(id: 'reminders', focus: focus, child: Panel(
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          child: moreRow(Icons.notifications_active_rounded, s.reminders, s.remindersSub,
+              () => Navigator.push(context, appPageRoute(builder: (_) => const RemindersPage()))),
+        )),
+        SectionLabel(s.security),
+        Spotlight(id: 'security', focus: focus, child: const GuideTarget('set.security', child: SecurityPanel())),
+        if (jar != null) ...[
+          SectionLabel('${s.thisJar} · ${jar.name}'),
+          Spotlight(id: 'jar', focus: focus, child: Panel(
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            child: Column(children: [
+              moreRow(Icons.edit_rounded, s.rename, jar.name, () async {
+                final name = await askText(context, title: s.rename, initial: jar.name);
+                if (name != null && name.isNotEmpty) await repo.renameJar(jar.id, name);
+              }),
+              if (!simple) moreRow(Icons.currency_exchange_rounded, s.currencies, '${s.mainCurrency}: ${jar.baseCurrency}', editRates),
+              if (!simple)
+                switchRow(Icons.autorenew_rounded, s.autoRates, s.autoRatesSub, repo.jarSetting(jar, 'autoRates') != false, (v) async {
+                  await repo.setJarSetting(jar.id, 'autoRates', v);
+                  if (v) await ref.read(investmentsProvider).refreshRates(force: true);
+                }),
+              if (!simple)
+                switchRow(Icons.trending_up_rounded, s.investmentAsExpense, s.investmentAsExpenseSub, repo.investmentAsExpenseOf(jar),
+                    (v) => repo.setInvestmentAsExpense(jar.id, v)),
+              ListTile(
+                minTileHeight: 56,
+                contentPadding: const EdgeInsets.symmetric(horizontal: 18),
+                leading: Icon(Icons.delete_outline_rounded, color: T.expense),
+                title: Text(s.deleteJar, style: T.tx(15, FontWeight.w600, T.expense)),
+                onTap: () => deleteJarConfirmed(context, ref, jar),
+              ),
+            ]),
+          )),
+        ],
+        SectionLabel(s.yourData),
+        Spotlight(id: 'data', focus: focus, child: Panel(
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          child: Column(children: [
+            GuideTarget('set.export', child: moreRow(Icons.ios_share_rounded, s.exportDataSettings, s.exportDataSettingsSub, () => shareFullBackup(ref))),
+            moreRow(Icons.settings_backup_restore_rounded, s.restoreDataSettings, s.restoreDataSettingsSub,
+                () => Navigator.push(context, appPageRoute(builder: (_) => const BackupPage()))),
+          ]),
+        )),
+        SectionLabel(s.updates),
+        Spotlight(id: 'updates', focus: focus, child: const UpdatesPanel()),
+        SectionLabel(s.helpSection),
+        Spotlight(id: 'help', focus: focus, child: Panel(
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          child: Column(children: [
+            moreRow(Icons.school_rounded, TutS.of(context).tutorials, TutS.of(context).tutorialsSub,
+                () => Navigator.push(context, appPageRoute(builder: (_) => const TutorialsPage()))),
+            GuideTarget('set.debuglog',
+                child: moreRow(Icons.bug_report_outlined, s.debugLogTitle, s.debugLogRowSub, () => showDebugLogSheet(context, ref))),
+            Consumer(builder: (context, ref, _) => switchRow(Icons.cloud_upload_outlined, s.sendErrorsOpt, s.sendErrorsOptSub,
+                ref.watch(sendLogsProvider), ref.read(sendLogsProvider.notifier).set)),
+          ]),
+        )),
       ]),
     );
   }

@@ -15,12 +15,13 @@ Tus datos se guardan en tu móvil, no en la nube de nadie.</p>
 
 | Parte | Estado |
 |---|---|
-| **App Android** | ✅ Disponible (0.8.8) |
-| **Servidor autoalojable** (sincronizar entre móviles y compartir huchas) | 🚧 En desarrollo |
+| **App Android** | ✅ Disponible (0.9.4) |
+| **Servidor autoalojable**: tus huchas en todos tus dispositivos | ✅ Disponible (0.9.4) · [cómo montarlo](server/README.md) |
+| Compartir una hucha con otras personas | 🚧 En desarrollo |
 | **Cliente web** | 🚧 En desarrollo |
 
-Hoy la app funciona sola, sin servidor y sin registrarse. Cuando el servidor esté listo podrás montarlo en tu propia
-máquina para tener tus datos en varios dispositivos y compartir una hucha con otras personas.
+La app funciona sola, sin servidor y sin registrarse. Si quieres tus datos en varios dispositivos, monta el servidor en
+tu propia máquina (un programa sin dependencias o Docker) y conecta la app en *Más → Ajustes → Sincronizar*.
 
 ## Capturas
 
@@ -70,7 +71,8 @@ Con datos de demostración.
 **Tus datos**
 - Importa desde **Money Pro, Monefy, Bluecoins, Firefly III** o extractos del banco (**CSV, OFX, QIF**).
 - Copia de seguridad automática en el móvil y en Google Drive (o donde elijas); exportar e importar tus datos con sus ajustes.
-- Bloqueo con PIN o huella y modo privado para ocultar los importes.
+- Sincronización con **tu propio servidor**: funciona sin conexión y junta los cambios de cada dispositivo campo a campo.
+- Bloqueo con PIN o huella (cubre toda la app y frena a quien prueba PINs) y modo privado para ocultar los importes.
 
 **Cómoda de usar**
 - Tutoriales guiados sobre la propia app, tema claro y oscuro, modo sencillo, español e inglés, móvil y tablet.
@@ -92,7 +94,8 @@ La comprobación solo consulta la lista pública de versiones de este repositori
 
 - Sin registro, sin anuncios y sin estadísticas de uso.
 - Todo se guarda en el móvil. La app solo se conecta a internet para los precios de fondos y cripto (Yahoo Finance
-  y CoinGecko), los tipos de cambio y, si lo tienes activado, para comprobar si hay versión nueva.
+  y CoinGecko), los tipos de cambio, para comprobar si hay versión nueva (si lo tienes activado) y, si lo configuras,
+  con tu propio servidor de sincronización.
 
 ## Seguridad
 
@@ -122,8 +125,11 @@ clave de depuración, así que no es idéntica a la oficial; si prefieres no fia
 | Precios de fondos, ETF, acciones y tipos de cambio | Yahoo Finance |
 | Precios de cripto | CoinGecko |
 | Comprobar si hay versión nueva (configurable o desactivable) | GitHub (lista pública de versiones de este repositorio) |
+| Sincronizar (solo si lo conectas) | Tu servidor, el que tú montes |
 
-Ninguna lleva datos tuyos: solo se pide el precio de lo que sigues o la última versión publicada.
+Ninguna de las tres primeras lleva datos tuyos: solo se pide el precio de lo que sigues o la última versión publicada.
+Tus datos solo van a tu servidor, si conectas uno. Con su certificado propio, la app enseña su huella la primera vez y
+después solo habla con ese servidor; la sesión se guarda aparte y no viaja en las copias de seguridad.
 
 **Permisos de Android:**
 

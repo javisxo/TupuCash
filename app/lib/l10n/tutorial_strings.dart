@@ -88,8 +88,8 @@ class TutS {
   String get gEntrySub => _('Importes, categorías, detalles y repartos', 'Amounts, categories, details and splits');
   String get gEntry1T => _('El botón +', 'The + button');
   String get gEntry1 => _(
-      'Desde cualquier pestaña, el + abre la entrada rápida. Arriba eliges gasto, ingreso o transferencia; la cuenta se recuerda para la próxima vez.',
-      'From any tab, + opens quick entry. At the top pick expense, income or transfer; the account is remembered for next time.');
+      'En Hoy, el + abre la entrada rápida. Arriba eliges gasto, ingreso, transferencia o deuda (o deslizas a los lados para cambiar). La cuenta es la de la categoría o, si no tiene, la predeterminada de la hucha (Ajustes → Al apuntar).',
+      'On Today, + opens quick entry. At the top pick expense, income, transfer or debt (or swipe sideways to switch). The account is the category’s or, if it has none, the jar’s default account (Settings → When adding).');
   String get gEntry2T => _('Importe con cuentas', 'Amounts with maths');
   String get gEntry2 => _(
       'El teclado hace cuentas: 12,50+3,20 o 40/2. El resultado es lo que se guarda.',
@@ -106,6 +106,10 @@ class TutS {
   String get gEntry5 => _(
       '«Dividir» reparte un mismo pago entre varias categorías (por ejemplo, la compra entre Comida y Casa). La primera se queda con lo que falte.',
       '“Split” divides one payment between several categories (for example, shopping between Food and Home). The first one gets whatever is left.');
+  String get gEntry7T => _('Dejarlo a medias', 'Leaving it half done');
+  String get gEntry7 => _(
+      'Desliza hacia abajo (o pulsa atrás) y lo que llevabas escrito queda como borrador: una barra rojiza encima de la navegación. Tócala para seguir o usa la ✕ para descartarlo. Se puede desactivar en Ajustes → Al apuntar.',
+      'Swipe down (or press back) and whatever you typed is kept as a draft: a reddish bar above the navigation. Tap it to carry on or use ✕ to discard it. You can turn it off in Settings → When adding.');
   String get gEntry6T => _('Editar o borrar', 'Edit or delete');
   String get gEntry6 => _(
       'Toca un movimiento para editarlo, duplicarlo o borrarlo. Lo borrado va a la Papelera 30 días por si te arrepientes.',
@@ -204,15 +208,15 @@ class TutS {
       'Each month the payment is logged split into principal and interest, so the debt goes down by the right amount.');
 
   String get gDebts => _('Deudas con personas', 'Debts with people');
-  String get gDebtsSub => _('Lo que te deben y lo que debes', 'What you’re owed and what you owe');
+  String get gDebtsSub => _('Personas y entidades: lo que te deben y lo que debes', 'People and entities: what you’re owed and what you owe');
   String get gDebts1T => _('Apuntar una deuda', 'Log a debt');
   String get gDebts1 => _(
-      'En Más → Deudas eliges la persona, si te debe o le debes, el importe y, si quieres, una fecha límite.',
-      'In More → Debts pick the person, whether they owe you or you owe them, the amount and, optionally, a due date.');
+      'Desde el + (Deuda) o en Más → Deudas: eliges la persona o entidad, si le prestas o te presta, de qué es (cena, alquiler…), el importe y, si quieres, una fecha límite. Cada deuda va aparte y la persona muestra el neto: si te debe 10 y le debes 20, le debes 10.',
+      'From + (Debt) or in More → Debts: pick the person or entity, whether you lend or borrow, what it is for (dinner, rent…), the amount and, optionally, a due date. Each debt is separate and the person shows the net: if they owe you 10 and you owe them 20, you owe them 10.');
   String get gDebts2T => _('Pagos parciales', 'Partial payments');
   String get gDebts2 => _(
-      'Cada pago o cobro baja lo pendiente. Cuando llega a cero, la deuda se cierra.',
-      'Each payment lowers what’s pending. When it reaches zero, the debt is closed.');
+      'Cada pago o cobro baja lo pendiente; al devolver se propone la cuenta de la que salió la deuda. Cuando llega a cero, la deuda pasa a Saldadas.',
+      'Each payment lowers what’s pending; when paying back, the account the debt came from is suggested. When it reaches zero, the debt moves to Settled.');
   String get gDebts3T => _('Recordatorio', 'Reminder');
   String get gDebts3 => _(
       'Si tiene fecha límite, te avisamos ese día.',
@@ -302,13 +306,13 @@ class TutS {
       'Welcome to TupuCash! Let me show you the essentials on the real app, in a couple of minutes. ');
   String get iJar => _('Esta es tu hucha: un conjunto de cuentas, categorías y presupuestos (personal, pareja, negocio…). Tócala para cambiar de hucha o crear otra.',
       'This is your jar: a set of accounts, categories and budgets (personal, couple, business…). Tap it to switch jars or create another.');
-  String get iFab => _('Con este botón apuntas un gasto, un ingreso o una transferencia. Tócalo.', 'This button logs an expense, income or transfer. Tap it.');
-  String get iKind => _('Arriba eliges si es gasto, ingreso o transferencia. Vamos con un gasto.', 'At the top pick expense, income or transfer. Let’s do an expense.');
+  String get iFab => _('Con este botón apuntas un gasto, un ingreso, una transferencia o una deuda. Tócalo.', 'This button logs an expense, income, transfer or debt. Tap it.');
+  String get iKind => _('Arriba eliges el tipo (también deslizando a los lados). Vamos con un gasto.', 'At the top pick the type (or swipe sideways). Let’s do an expense.');
   String get iCat => _('Toca una categoría, por ejemplo esta.', 'Tap a category, for example this one.');
   String get iSub => _('Si tiene subcategorías, elige una (o la general).', 'If it has subcategories, pick one (or the general one).');
   String get iKeypad => _('Escribe el importe. El teclado también suma y resta: 12+3,5.', 'Type the amount. The keypad also adds and subtracts: 12+3.5.');
-  String get iAccount => _('La cuenta de la que sale. Cada categoría puede tener su cuenta por defecto (en su ficha) y se elige sola.',
-      'The account it comes from. Each category can have a default account (in its settings) that is picked automatically.');
+  String get iAccount => _('La cuenta de la que sale: la de la categoría (en su ficha) o, si no tiene, la predeterminada de la hucha.',
+      'The account it comes from: the category’s (in its settings) or, if it has none, the jar’s default account.');
   String get iSave => _('Guárdalo.', 'Save it.');
   String get iSaved => _('¡Apuntado! Aparece en Hoy. Ahora mira tus cuentas: toca Saldo.', 'Logged! It shows up in Today. Now look at your accounts: tap Balance.');
   String get iNet => _('Tu patrimonio y cada cuenta con su saldo. Toca una cuenta para ver sus movimientos y gráficas.',
@@ -323,8 +327,8 @@ class TutS {
   String get iMoreTab => _('Toca Más.', 'Tap More.');
   String get iBackup => _('Copias: la app guarda una cada 12 horas y puede guardar otra en Google Drive. Conviene activarla.',
       'Backups: the app saves one every 12 hours and can keep another on Google Drive. Worth turning on.');
-  String get iSettings => _('En Ajustes tienes el bloqueo con PIN o huella, los avisos, el tema y el idioma. Los avisos te recuerdan recibos y cobros el mismo día.',
-      'Settings has the PIN or fingerprint lock, reminders, theme and language. Reminders tell you about bills and income on the day.');
+  String get iSettings => _('En Ajustes tienes el tema y el idioma, la cuenta predeterminada, los avisos y el bloqueo con PIN o huella. Los avisos te recuerdan recibos y cobros el mismo día.',
+      'Settings has theme and language, the default account, reminders and the PIN or fingerprint lock. Reminders tell you about bills and income on the day.');
   String get iTutorials => _('Y aquí tienes estas guías para cada función, cuando quieras.', 'And here are these guides for every feature, whenever you like.');
   String get iEnd => _('¡Listo! La hucha de prácticas se borra. ¿Empiezas creando tus cuentas o trayendo tus datos de otra app?',
       'Done! The practice jar is deleted. Start by adding your accounts or bringing your data from another app?');
@@ -372,7 +376,8 @@ class TutS {
 
   String get dMore => _('Toca Más.', 'Tap More.');
   String get dDebts => _('Toca Deudas.', 'Tap Debts.');
-  String get dAdd => _('Apunta lo que te deben o lo que debes, con fecha límite si quieres: te avisamos ese día.', 'Log what you are owed or owe, with a due date if you like: you get a reminder that day.');
+  String get dAdd => _('Apunta lo que te deben o lo que debes, cada cosa con su concepto y fecha límite si quieres: te avisamos ese día. También desde el + (Deuda).',
+      'Log what you are owed or owe, each with its concept and a due date if you like: you get a reminder that day. Also from + (Debt).');
 
   String get mMore => _('Toca Más.', 'Tap More.');
   String get mImport => _('Toca Importar.', 'Tap Import.');

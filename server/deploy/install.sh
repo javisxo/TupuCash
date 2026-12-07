@@ -1,0 +1,26 @@
+#!/bin/sh
+# Instala el servidor de TupuCash como servicio de systemd (sin Docker).
+# Uso, desde la carpeta descomprimida:  sudo ./install.sh
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+[ "$(id -u)" = 0 ] || { echo "Ejecútalo con sudo."; exit 1; }
+id tupucash >/dev/null 2>&1 || useradd --system --home-dir /var/lib/tupucash --shell /usr/sbin/nologin tupucash
+install -d -o tupucash -g tupucash -m 700 /var/lib/tupucash
+rm -rf /opt/tupucash.new && mkdir -p /opt/tupucash.new
+cp -r "$here/bin" "$here/lib" /opt/tupucash.new/
+rm -rf /opt/tupucash.old; [ -d /opt/tupucash ] && mv /opt/tupucash /opt/tupucash.old
+mv /opt/tupucash.new /opt/tupucash
+ln -sf /opt/tupucash/bin/tupucash_server /usr/local/bin/tupucash-server
+install -d /etc/tupucash
+[ -f /etc/tupucash/server.env ] || install -m 644 "$here/server.env" /etc/tupucash/server.env
+install -m 644 "$here/tupucash-server.service" /etc/systemd/system/tupucash-server.service
+systemctl daemon-reload
+systemctl enable --now tupucash-server
+systemctl restart tupucash-server
+sleep 2
+echo
+echo "Listo. Configuración: /etc/tupucash/server.env   Datos: /var/lib/tupucash"
+echo "Huella del certificado (compárala con la que te enseña la app):"
+sudo -u tupucash /opt/tupucash/bin/tupucash_server fingerprint --data /var/lib/tupucash || true
+echo
+echo "Crear un usuario:  sudo -u tupucash tupucash-server user add <nombre> --admin --data /var/lib/tupucash"

@@ -8,10 +8,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:home_widget/home_widget.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../core/debug_log.dart';
 import '../data/loans.dart';
 import '../l10n/strings.dart';
 import '../state/notifications.dart';
 import '../state/providers.dart';
+import '../state/sync_provider.dart';
 import '../state/widget_sync.dart';
 import 'backup_page.dart' show autoBackupFor;
 import 'balance.dart';
@@ -75,6 +77,7 @@ class _ShellState extends ConsumerState<Shell> with WidgetsBindingObserver {
       }
       _reschedule();
       _autoBackup();
+      ref.read(syncProvider.notifier).start().catchError((Object _) {});
     });
     final db = ref.read(repositoryProvider).db;
     _dataChanges = db.tableUpdates(TableUpdateQuery.onAllTables([db.txns, db.schedules, db.accounts, db.prefs])).listen((_) => _reschedule());
@@ -90,6 +93,9 @@ class _ShellState extends ConsumerState<Shell> with WidgetsBindingObserver {
       LoansRepo(ref.read(repositoryProvider)).sync().catchError((Object _) {});
       _autoBackup();
       _checkUpdates();
+      ref.read(syncProvider.notifier).onForeground();
+    } else if (state == AppLifecycleState.paused) {
+      ref.read(syncProvider.notifier).onBackground();
     }
   }
 
@@ -104,9 +110,58 @@ class _ShellState extends ConsumerState<Shell> with WidgetsBindingObserver {
     WidgetSync.update(ref.read(repositoryProvider), jarId: st.jarId, accentKey: st.accent);
   }
 
+  /// Apuntar. Con un borrador guardado, primero: ¿seguir con él o empezar de nuevo?
   Future<void> _openQuick({EntryKind kind = EntryKind.expense, String? categoryId}) async {
+    final draft = ref.read(quickDraftProvider);
+    if (draft != null) {
+      final s = context.s;
+      final r = await showOptionsSheet<bool>(context,
+          title: s.draftAsk,
+          options: [
+            (label: s.draftContinue, sub: _draftText(draft), trailing: null, value: true, selected: false),
+            (label: s.draftStartOver, sub: s.draftStartOverSub, trailing: null, value: false, selected: false),
+          ],
+          icons: {true: Icons.edit_note_rounded, false: Icons.restart_alt_rounded},
+          danger: {false});
+      if (r == null || !mounted) return;
+      if (r) return _openDraft();
+      await ref.read(quickDraftProvider.notifier).clear();
+      if (!mounted) return;
+    }
     await QuickEntryPage.open(context, kind: kind, categoryId: categoryId);
     _syncWidgets();
+  }
+
+  String _draftText(EntryDraft d) {
+    final cats = ref.read(categoriesProvider).value ?? const [];
+    final cur = ref.read(currentJarProvider)?.baseCurrency ?? 'EUR';
+    return draftSummary(context.s, d, cats, cur, Localizations.localeOf(context).languageCode);
+  }
+
+  /// Seguir con el borrador (en su hucha, si se guardó en otra).
+  Future<void> _openDraft() async {
+    final d = ref.read(quickDraftProvider);
+    if (d == null) return;
+    final jars = ref.read(jarsProvider).value ?? const [];
+    if (d.jarId != null && d.jarId != ref.read(settingsProvider).jarId && jars.any((j) => j.id == d.jarId)) {
+      await ref.read(settingsProvider.notifier).setJar(d.jarId!);
+    }
+    if (!mounted) return;
+    await QuickEntryPage.open(context, draft: d, fromSavedDraft: true);
+    _syncWidgets();
+  }
+
+  void _discardDraft() {
+    final d = ref.read(quickDraftProvider);
+    if (d == null) return;
+    final s = context.s;
+    ref.read(quickDraftProvider.notifier).clear().catchError((Object e, StackTrace st) => DebugLog.error('borrador', e, st));
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(s.draftDiscarded),
+      persist: false,
+      duration: const Duration(seconds: 5),
+      action: SnackBarAction(label: s.undo, onPressed: () => ref.read(quickDraftProvider.notifier).save(d).catchError((Object e, StackTrace st) => DebugLog.error('borrador', e, st))),
+    ));
   }
 
   @override
@@ -201,6 +256,12 @@ class _ShellState extends ConsumerState<Shell> with WidgetsBindingObserver {
       for (var i = 0; i < pages.length; i++) MaxWidth(width: i == 2 ? 1040 : 760, child: pages[i]),
     ]);
     final size = MediaQuery.sizeOf(context);
+    // Borrador de la entrada rápida: barra rojiza encima de la navegación, en todas las pestañas.
+    final draft = ref.watch(quickDraftProvider);
+    if (draft != null) ref.watch(categoriesProvider); // el nombre de la categoría del borrador, en cuanto se cargan
+    final draftBar = draft == null
+        ? null
+        : _DraftBar(text: _draftText(draft), onOpen: _openDraft, onDiscard: _discardDraft);
     // «+» para apuntar: flotante abajo (al alcance del pulgar), solo en Hoy (en las demás taparía información).
     final fab = index == 0
         ? GuideTarget('fab', child: FloatingActionButton(
@@ -229,7 +290,12 @@ class _ShellState extends ConsumerState<Shell> with WidgetsBindingObserver {
               ),
             ),
           ),
-          Expanded(child: body),
+          Expanded(
+            child: Column(children: [
+              Expanded(child: body),
+              if (draftBar != null) SafeArea(top: false, left: false, child: MaxWidth(width: 760, child: draftBar)),
+            ]),
+          ),
         ]),
         floatingActionButton: fab,
       );
@@ -237,13 +303,62 @@ class _ShellState extends ConsumerState<Shell> with WidgetsBindingObserver {
     return Scaffold(
       body: body,
       floatingActionButton: fab,
-      bottomNavigationBar: Material(
-        color: T.surf1,
-        child: SafeArea(
-          top: false,
-          child: SizedBox(
-            height: 76,
-            child: Row(children: [for (final i in tabs) Expanded(child: GuideTarget('tab$i', child: item(i, rail: false)))]),
+      bottomNavigationBar: Column(mainAxisSize: MainAxisSize.min, children: [
+        if (draftBar != null) MaxWidth(width: 760, child: draftBar),
+        Material(
+          color: T.surf1,
+          child: SafeArea(
+            top: false,
+            child: SizedBox(
+              height: 76,
+              child: Row(children: [for (final i in tabs) Expanded(child: GuideTarget('tab$i', child: item(i, rail: false)))]),
+            ),
+          ),
+        ),
+      ]),
+    );
+  }
+}
+
+/// «Borrador guardado» y debajo «Gasto · Supermercado · 12,50 €»: tocar lo abre; la ✕ lo descarta. En rojizo, para que se vea.
+class _DraftBar extends StatelessWidget {
+  final String text;
+  final VoidCallback onOpen;
+  final VoidCallback onDiscard;
+  const _DraftBar({required this.text, required this.onOpen, required this.onDiscard});
+
+  @override
+  Widget build(BuildContext context) {
+    final s = context.s;
+    final c = T.expense;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+      child: Material(
+        color: Color.alphaBlend(c.withValues(alpha: 0.2), T.surf1),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16), side: BorderSide(color: c.withValues(alpha: 0.7))),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(16),
+          onTap: onOpen,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(14, 4, 4, 4),
+            child: Row(children: [
+              Icon(Icons.edit_note_rounded, color: c),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Semantics(
+                  button: true,
+                  hint: s.draftOpen,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                      Text(s.draftSaved, maxLines: 1, overflow: TextOverflow.ellipsis, style: T.tx(14, FontWeight.w800, T.text)),
+                      Text(text, maxLines: 1, overflow: TextOverflow.ellipsis, style: T.tx(12.5, FontWeight.w600, T.textDim)),
+                    ]),
+                  ),
+                ),
+              ),
+              IconButton(tooltip: s.draftDiscard, onPressed: onDiscard, icon: Icon(Icons.close_rounded, color: T.text)),
+            ]),
           ),
         ),
       ),

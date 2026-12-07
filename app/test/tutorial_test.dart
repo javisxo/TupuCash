@@ -85,7 +85,7 @@ void main() {
     await tapThrough(tester, find.text('Más').last, 600);
     expect(find.textContaining('Con este botón apuntas'), findsOneWidget);
     await tapThrough(tester, find.byTooltip('Apuntar movimiento'));
-    expect(find.textContaining('Arriba eliges si es gasto'), findsOneWidget);
+    expect(find.textContaining('Arriba eliges el tipo'), findsOneWidget);
     await next(tester);
     await tapThrough(tester, find.text('Comida').last);
     expect(find.textContaining('Si tiene subcategorías'), findsOneWidget);
@@ -167,6 +167,8 @@ void main() {
     await tester.tap(find.text('Más').last);
     await step(tester);
     await tester.scrollUntilVisible(find.text('Tutoriales'), 300, scrollable: find.byType(Scrollable).last);
+    await tester.ensureVisible(find.text('Tutoriales'));
+    await tester.pump();
     await tester.tap(find.text('Tutoriales'));
     await step(tester);
     final list = guides(tester.element(find.byType(TutorialsPage)));
@@ -206,6 +208,8 @@ void main() {
     await tester.tap(find.text('Más').last);
     await step(tester);
     await tester.scrollUntilVisible(find.text('Tutoriales'), 300, scrollable: find.byType(Scrollable).last);
+    await tester.ensureVisible(find.text('Tutoriales'));
+    await tester.pump();
     await tester.tap(find.text('Tutoriales'));
     await step(tester);
     await tester.tap(find.text('Copias y seguridad').last);
@@ -228,6 +232,8 @@ void main() {
     await tester.tap(find.text('Más').last);
     await step(tester);
     await tester.scrollUntilVisible(find.text('Tutoriales'), 300, scrollable: find.byType(Scrollable).last);
+    await tester.ensureVisible(find.text('Tutoriales'));
+    await tester.pump();
     await tester.tap(find.text('Tutoriales'));
     await step(tester);
     await tester.tap(find.text('Programados y avisos').last);
@@ -273,6 +279,8 @@ void main() {
     await tester.tap(find.text('Más').last);
     await step(tester);
     await tester.scrollUntilVisible(find.text('Tutoriales'), 300, scrollable: find.byType(Scrollable).last);
+    await tester.ensureVisible(find.text('Tutoriales'));
+    await tester.pump();
     await tester.tap(find.text('Tutoriales'));
     await step(tester);
     await tester.tap(find.text('Apuntar movimientos'));

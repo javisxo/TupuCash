@@ -1,8 +1,11 @@
+import 'dart:convert';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/calc.dart';
+import '../core/debug_log.dart';
 import '../core/ids.dart';
 import '../core/money.dart';
 import '../data/db.dart';
@@ -19,10 +22,17 @@ import 'schedules.dart';
 import 'theme.dart';
 import 'widgets.dart';
 import 'balance.dart' show accountColor, showAccountPicker;
+import 'options_search.dart' show foldText;
 import 'crypto_setup.dart';
 import 'guide.dart';
 
-enum EntryKind { expense, income, transfer }
+enum EntryKind { expense, income, transfer, debt }
+
+/// Qué se apunta con una persona o entidad.
+enum DebtAction { lend, borrow, theyRepay, iRepay }
+
+/// Lo que devuelve la entrada rápida al guardar: el texto del aviso, si era una edición y cómo deshacerlo.
+typedef _Saved = ({String label, bool edited, Future<void> Function() undo});
 
 enum _Step { cats, sub, amount }
 
@@ -35,37 +45,50 @@ class QuickEntryPage extends ConsumerStatefulWidget {
 
   /// Desde Programados: al llegar al importe se abre directamente la elección de «Repetir».
   final bool startRepeating;
+
+  /// Se abre el borrador guardado: al salir se vuelve a guardar (o se quita si se ha vaciado) y al apuntar se quita.
+  final bool fromSavedDraft;
   const QuickEntryPage(
-      {super.key, this.initialKind = EntryKind.expense, this.initialCategoryId, this.draft, this.initialDate, this.startRepeating = false});
+      {super.key,
+      this.initialKind = EntryKind.expense,
+      this.initialCategoryId,
+      this.draft,
+      this.initialDate,
+      this.startRepeating = false,
+      this.fromSavedDraft = false});
 
   static Future<void> open(BuildContext context,
-      {EntryKind kind = EntryKind.expense, String? categoryId, EntryDraft? draft, DateTime? date, bool startRepeating = false}) async {
+      {EntryKind kind = EntryKind.expense,
+      String? categoryId,
+      EntryDraft? draft,
+      DateTime? date,
+      bool startRepeating = false,
+      bool fromSavedDraft = false}) async {
     final messenger = ScaffoldMessenger.of(context);
     final undo = context.s.undo;
-    final result = await Navigator.of(context).push<(String, Repository, String, String?, bool)>(
+    final result = await Navigator.of(context).push<_Saved>(
       appPageRoute(
         builder: (_) => QuickEntryPage(
             initialKind: draft?.kind ?? kind,
             initialCategoryId: draft?.categoryId ?? categoryId,
             draft: draft,
             initialDate: date,
-            startRepeating: startRepeating),
+            startRepeating: startRepeating,
+            fromSavedDraft: fromSavedDraft),
         fullscreenDialog: true,
         maxWidth: 560, // en tablet, la entrada rápida no se estira (teclado de tamaño razonable)
       ),
     );
     if (result == null) return;
-    final (txnId, repo, label, scheduleId, edited) = result;
-    if (edited) {
-      messenger.showSnackBar(SnackBar(content: Text(label)));
+    if (result.edited) {
+      messenger.showSnackBar(SnackBar(content: Text(result.label)));
       return;
     }
     messenger.showSnackBar(SnackBar(
-      content: Text(label),
-      action: SnackBarAction(label: undo, onPressed: () async {
-        if (scheduleId != null) await repo.deleteSchedule(scheduleId);
-        await repo.deleteTxn(txnId);
-      }),
+      content: Text(result.label),
+      persist: false,
+      duration: const Duration(seconds: 5),
+      action: SnackBarAction(label: undo, onPressed: result.undo),
     ));
   }
 
@@ -101,6 +124,123 @@ class _QuickEntryPageState extends ConsumerState<QuickEntryPage> {
   /// Beneficiario, etiquetas y fotos nuevas.
   EntryDetails details = const EntryDetails();
 
+  // ── Deuda: persona o entidad → qué pasa → importe y cuenta ──
+  /// La persona o entidad elegida, o el nombre de una nueva (se crea al guardar).
+  Contact? person;
+  String? newPerson;
+  DebtAction? debtAction;
+
+  /// La deuda que se devuelve o a la que se añade (null: una deuda nueva).
+  Account? debtTarget;
+  DateTime? dueDate;
+
+  /// Algo cambiado a mano: solo entonces, al salir, se guarda como borrador (duplicar y salir no deja borrador).
+  late bool _dirty = widget.fromSavedDraft;
+
+  /// Deslizar hacia abajo (minimizar) y a los lados (cambiar de tipo).
+  double _drag = 0;
+  double _swipeDx = 0;
+  bool _leaving = false;
+
+  bool get _isEdit => widget.draft?.isEdit == true;
+
+  /// En el primer paso, atrás sale; en los demás, vuelve al anterior. Lo que se abre ya relleno (duplicar, editar,
+  /// el borrador) empieza en el importe: desde ahí, atrás también sale (la categoría se cambia tocándola).
+  bool get _atRoot =>
+      _isEdit || kind == EntryKind.transfer || step == _Step.cats || (widget.draft != null && step == _Step.amount);
+
+  bool get _hasContent =>
+      expr.text != '0' || chosen != null || note.trim().isNotEmpty || person != null || newPerson != null || split != null || details.count > 0;
+
+  /// Para el borrador: lo escrito hasta ahora (sin las fotos nuevas, que no se guardan).
+  EntryDraft _toDraft(String jarId) {
+    final now = DateTime.now();
+    return EntryDraft(
+      kind: kind,
+      categoryId: kind == EntryKind.transfer || kind == EntryKind.debt ? null : chosen?.id,
+      accountId: accountId,
+      toAccountId: toAccountId,
+      amountCents: inUnits ? 0 : expr.cents,
+      exprText: expr.text,
+      inUnits: inUnits,
+      note: note,
+      date: dateKey(date) == dateKey(now) ? null : date,
+      split: split,
+      jarId: jarId,
+      payee: details.payee,
+      tagIds: details.tagIds.toList(),
+      contactId: person?.id,
+      personName: person?.name ?? newPerson,
+      debtAction: debtAction,
+      debtAccountId: debtTarget?.id,
+      dueDate: dueDate,
+    );
+  }
+
+  /// Salir (atrás en el primer paso o deslizando hacia abajo): con algo escrito, se queda como borrador.
+  void _leave() {
+    if (_leaving) return;
+    _leaving = true;
+    final drafts = ref.read(quickDraftProvider.notifier);
+    final jar = ref.read(currentJarProvider);
+    if (!_isEdit && ref.read(quickEntryOptionsProvider).drafts && _dirty && _hasContent && jar != null) {
+      drafts.save(_toDraft(jar.id)).catchError((Object _) {});
+    } else if (widget.fromSavedDraft) {
+      drafts.clear().catchError((Object _) {});
+    }
+    Navigator.of(context).pop();
+  }
+
+  void _setKind(EntryKind k) {
+    if (k == kind) return;
+    HapticFeedback.selectionClick();
+    setState(() {
+      _dirty = true;
+      kind = k;
+      step = kind == EntryKind.transfer ? _Step.amount : _Step.cats;
+      chosen = null;
+      parent = null;
+      split = null;
+      query = '';
+      searchCtrl.clear();
+      person = null;
+      newPerson = null;
+      debtAction = null;
+      debtTarget = null;
+      dueDate = null;
+      if (k == EntryKind.debt || k == EntryKind.transfer) inUnits = false;
+    });
+    if (k != EntryKind.debt) _reloadRecent();
+  }
+
+  List<EntryKind> get _kinds => _isEdit ? const [EntryKind.expense, EntryKind.income, EntryKind.transfer] : EntryKind.values;
+
+  /// Deslizar a los lados: el tipo siguiente (hacia la izquierda) o el anterior.
+  void _swipeKind(double dx, double velocity) {
+    if (!ref.read(quickEntryOptionsProvider).swipe) return;
+    if (dx.abs() < 60 && velocity.abs() < 500) return;
+    final ks = _kinds;
+    final i = ks.indexOf(kind) + ((dx != 0 ? dx : velocity) < 0 ? 1 : -1);
+    if (i < 0 || i >= ks.length) return;
+    _setKind(ks[i]);
+  }
+
+  /// Arrastrar hacia abajo desde la cabecera: pasado un tramo (o rápido), se minimiza.
+  Widget _dragDown(Widget child) => GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onVerticalDragUpdate: (d) => setState(() => _drag = (_drag + d.delta.dy).clamp(0, 600)),
+        onVerticalDragEnd: (d) {
+          if (_drag > 140 || (d.primaryVelocity ?? 0) > 900) {
+            HapticFeedback.lightImpact();
+            _leave();
+          } else {
+            setState(() => _drag = 0);
+          }
+        },
+        onVerticalDragCancel: () => setState(() => _drag = 0),
+        child: child,
+      );
+
   @override
   void initState() {
     super.initState();
@@ -113,22 +253,41 @@ class _QuickEntryPageState extends ConsumerState<QuickEntryPage> {
   Future<void> _loadDefaults() async {
     final repo = ref.read(repositoryProvider);
     final jarId = ref.read(currentJarIdProvider);
-    final prefs = await repo.readPrefs();
     final r = await repo.recentCategoryIds(jarId, _kindKey);
     if (!mounted) return;
     final d = widget.draft;
     setState(() {
-      accountId = d?.accountId ?? prefs['lastAccount:$jarId'];
+      // Sin cuenta indicada: la predeterminada de la hucha (se resuelve al dibujar, cuando ya están las cuentas).
+      accountId = d?.accountId;
       _baseAccountId = accountId;
       recent = r;
       if (d != null) {
         toAccountId = d.toAccountId;
-        expr = AmountExpression(d.amountText);
+        expr = d.exprText != null ? AmountExpression(d.exprText!, d.inUnits ? 8 : 2) : AmountExpression(d.amountText);
+        inUnits = d.inUnits;
         note = d.note;
         if (d.date != null) date = d.date!;
         if (d.split != null && d.split!.length > 1) split = d.split;
+        if (d.payee.isNotEmpty || d.tagIds.isNotEmpty) details = EntryDetails(payee: d.payee, tagIds: d.tagIds.toSet());
+        dueDate = d.dueDate;
       }
     });
+    // Borrador de una deuda: la persona, qué pasaba y con qué deuda.
+    if (d != null && d.kind == EntryKind.debt) {
+      final contacts = await ref.read(contactsProvider.future);
+      final accs = await ref.read(accountsProvider.future);
+      if (!mounted) return;
+      setState(() {
+        person = contacts.where((c) => c.id == d.contactId).firstOrNull;
+        newPerson = person == null ? d.personName : null;
+        debtAction = d.debtAction;
+        debtTarget = accs.where((b) => b.account.id == d.debtAccountId).firstOrNull?.account;
+        final repay = debtAction == DebtAction.theyRepay || debtAction == DebtAction.iRepay;
+        if (repay && debtTarget == null) debtAction = null; // la deuda ya no existe
+        step = debtAction != null ? _Step.amount : (person != null || newPerson != null ? _Step.sub : _Step.cats);
+      });
+      return;
+    }
     // Al editar un movimiento apuntado en unidades (BTC, participaciones): se abre en unidades.
     if (d != null && d.isEdit && d.unitsMinor != null && d.unitsMinor != 0) {
       final acc = (ref.read(accountsProvider).value ?? const <AccountBalance>[]).where((b) => b.account.id == d.accountId).firstOrNull?.account;
@@ -142,7 +301,7 @@ class _QuickEntryPageState extends ConsumerState<QuickEntryPage> {
     }
     // Al editar (o duplicar): beneficiario y etiquetas del original.
     final src = d?.sourceTxnId;
-    if (src != null) {
+    if (src != null && !widget.fromSavedDraft) {
       final payee = await repo.payeeOf(src);
       final tags = await repo.tagIdsOf(src);
       if (mounted) setState(() => details = EntryDetails(payee: payee?.name ?? '', tagIds: tags));
@@ -150,7 +309,7 @@ class _QuickEntryPageState extends ConsumerState<QuickEntryPage> {
     if (widget.initialCategoryId != null) {
       final cats = await ref.read(categoriesProvider.future);
       final c = cats.where((c) => c.id == widget.initialCategoryId).firstOrNull;
-      if (c != null && mounted) _choose(c, cats);
+      if (c != null && mounted) _choose(c, cats, user: false);
     }
   }
 
@@ -192,8 +351,11 @@ class _QuickEntryPageState extends ConsumerState<QuickEntryPage> {
     accountId = ok ? def : _baseAccountId;
   }
 
-  void _choose(Category c, List<Category> all) {
-    HapticFeedback.selectionClick();
+  void _choose(Category c, List<Category> all, {bool user = true}) {
+    if (user) {
+      HapticFeedback.selectionClick();
+      _dirty = true;
+    }
     if (widget.startRepeating && !_askedRepeat) {
       _askedRepeat = true;
       WidgetsBinding.instance.addPostFrameCallback((_) async {
@@ -225,7 +387,9 @@ class _QuickEntryPageState extends ConsumerState<QuickEntryPage> {
 
   void _back() {
     setState(() {
-      if (step == _Step.amount && kind != EntryKind.transfer && chosen?.parentId != null) {
+      if (kind == EntryKind.debt) {
+        step = step == _Step.amount ? _Step.sub : _Step.cats;
+      } else if (step == _Step.amount && kind != EntryKind.transfer && chosen?.parentId != null) {
         step = _Step.sub;
       } else {
         step = _Step.cats;
@@ -239,7 +403,7 @@ class _QuickEntryPageState extends ConsumerState<QuickEntryPage> {
     final cents = expr.cents;
     if (saving || accounts.isEmpty) return;
     final repo = ref.read(repositoryProvider);
-    final from = accounts.firstWhere((a) => a.account.id == accountId, orElse: () => accounts.first).account;
+    final from = _accountIn(accounts)!.account;
     // En unidades (cripto, fondos): lo que cuenta son las unidades, que pueden ser menos de un céntimo (0,000002 BTC).
     final unitsSave = inUnits && kind != EntryKind.transfer && from.assetId != null && chosen != null;
     if (unitsSave ? expr.value <= 0 : cents <= 0) return;
@@ -282,10 +446,14 @@ class _QuickEntryPageState extends ConsumerState<QuickEntryPage> {
       }
       await _applyDetails(jar.id, done.$1);
       await repo.setPref('lastAccount:${jar.id}', from.id);
+      await _dropSavedDraft();
       HapticFeedback.mediumImpact();
       if (!mounted) return;
-      Navigator.of(context)
-          .pop((done.$1, repo, '${editId != null ? s.changesSaved : s.saved} · ${Money.format(done.$2, from.currency, locale: locale)}', null, false));
+      Navigator.of(context).pop((
+        label: '${editId != null ? s.changesSaved : s.saved} · ${Money.format(done.$2, from.currency, locale: locale)}',
+        edited: editId != null,
+        undo: () => repo.deleteTxn(done.$1),
+      ));
       return;
     }
     if (editId != null) {
@@ -330,11 +498,78 @@ class _QuickEntryPageState extends ConsumerState<QuickEntryPage> {
     // Detalles (no en los programados: se aplican a movimientos ya apuntados).
     if (scheduleId == null) await _applyDetails(jar.id, txnId);
     await repo.setPref('lastAccount:${jar.id}', from.id);
+    await _dropSavedDraft();
     HapticFeedback.mediumImpact();
     if (!mounted) return;
     final label = '${editId != null ? s.changesSaved : r == null ? s.saved : '${s.scheduled} · ${s.freqLabel(r.freq, r.interval).toLowerCase()}'} · '
         '${Money.format(minor, from.currency, locale: locale)}';
-    Navigator.of(context).pop((txnId, repo, label, scheduleId, editId != null));
+    Navigator.of(context).pop((
+      label: label,
+      edited: editId != null,
+      undo: () async {
+        if (scheduleId != null) await repo.deleteSchedule(scheduleId);
+        await repo.deleteTxn(txnId);
+      },
+    ));
+  }
+
+  /// Apuntado lo que venía del borrador: el borrador ya no hace falta.
+  Future<void> _dropSavedDraft() async {
+    if (widget.fromSavedDraft) await ref.read(quickDraftProvider.notifier).clear().catchError((Object _) {});
+  }
+
+  /// Cuentas para una deuda: las normales en la moneda principal de la hucha.
+  List<AccountBalance> _debtAccounts(List<AccountBalance> accounts, Jar jar) =>
+      accounts.where((b) => !Debts.isDebt(b.account) && b.account.currency == jar.baseCurrency).toList();
+
+  /// El dinero sale de tu cuenta (prestar, devolver) o llega a ella (te prestan, te devuelven).
+  bool get _debtOut => debtAction == DebtAction.lend || debtAction == DebtAction.iRepay;
+
+  Future<void> _saveDebt(List<AccountBalance> accounts, Jar jar) async {
+    final s = context.s;
+    final locale = Localizations.localeOf(context).languageCode;
+    final pool = _debtAccounts(accounts, jar);
+    final from = _accountIn(pool);
+    final action = debtAction;
+    if (saving || expr.cents <= 0 || from == null || action == null) return;
+    final cur = jar.baseCurrency;
+    final minor = Currencies.scaleOf(cur) == 2 ? expr.cents : Money.fromDecimal(expr.cents / 100, cur);
+    setState(() => saving = true);
+    final debts = ref.read(debtsProvider);
+    final repo = ref.read(repositoryProvider);
+    final day = dateKey(date);
+    final due = dueDate == null ? null : dateKey(dueDate!);
+    String txnId;
+    String? createdDebt;
+    if (action == DebtAction.theyRepay || action == DebtAction.iRepay) {
+      txnId = await debts.repay(debt: debtTarget!, accountId: from.account.id, amountMinor: minor, date: day, note: note.trim());
+    } else {
+      final receivable = action == DebtAction.lend;
+      var target = debtTarget;
+      if (target == null) {
+        final contactId = person?.id ?? await debts.contactNamed(jar.id, newPerson!);
+        target = await debts.newDebtAccount(jar.id, contactId, receivable: receivable, locale: locale, concept: note, dueDate: due);
+        createdDebt = target.id;
+      } else if (due != null) {
+        await debts.setDueDate(target.id, due);
+      }
+      final args = (contact: target.counterpartyId ?? '', debt: target.id);
+      txnId = receivable
+          ? await debts.lend(jarId: jar.id, contactId: args.contact, accountId: from.account.id, amountMinor: minor, date: day,
+              locale: locale, note: note.trim(), intoDebtId: args.debt)
+          : await debts.borrow(jarId: jar.id, contactId: args.contact, accountId: from.account.id, amountMinor: minor, date: day,
+              locale: locale, note: note.trim(), intoDebtId: args.debt);
+    }
+    await repo.setPref('lastAccount:${jar.id}', from.account.id);
+    await _dropSavedDraft();
+    HapticFeedback.mediumImpact();
+    if (!mounted) return;
+    Navigator.of(context).pop((
+      label: '${s.saved} · ${Money.format(minor, cur, locale: locale)}',
+      edited: false,
+      // Una deuda recién creada se quita entera (con su movimiento); si no, solo el movimiento.
+      undo: () => createdDebt != null ? repo.deleteAccount(createdDebt) : repo.deleteTxn(txnId),
+    ));
   }
 
   Future<void> _applyDetails(String jarId, String txnId) async {
@@ -352,7 +587,15 @@ class _QuickEntryPageState extends ConsumerState<QuickEntryPage> {
 
   AccountBalance? _toAccount(List<AccountBalance> accounts) {
     if (toAccountId != null) return accounts.where((a) => a.account.id == toAccountId).firstOrNull;
-    return accounts.where((a) => a.account.id != (accountId ?? accounts.firstOrNull?.account.id)).firstOrNull;
+    return accounts.where((a) => a.account.id != _accountIn(accounts)?.account.id).firstOrNull;
+  }
+
+  /// La cuenta del movimiento dentro de [pool]: la elegida (o la de la categoría), si no la predeterminada de la hucha.
+  AccountBalance? _accountIn(List<AccountBalance> pool) {
+    final def = ref.read(defaultAccountIdProvider);
+    return pool.where((b) => b.account.id == accountId).firstOrNull ??
+        pool.where((b) => b.account.id == def).firstOrNull ??
+        pool.firstOrNull;
   }
 
   @override
@@ -369,40 +612,71 @@ class _QuickEntryPageState extends ConsumerState<QuickEntryPage> {
     final accounts = ref.watch(accountsProvider).value ?? const <AccountBalance>[];
     if (jar == null) return const Scaffold(body: SizedBox.shrink());
 
+    final swipe = ref.watch(quickEntryOptionsProvider.select((o) => o.swipe));
+    final content = switch ((kind, step)) {
+      (EntryKind.debt, _Step.cats) => _personStep(s, jar),
+      (EntryKind.debt, _Step.sub) => _debtActionStep(s, jar),
+      (_, _Step.cats) => _catsStep(s, jar, cats),
+      (_, _Step.sub) => _subStep(s, jar, cats),
+      (_, _Step.amount) => _amountStep(s, jar, accounts),
+    };
+    // Atrás: en el primer paso sale (y guarda el borrador si hay algo escrito); en los demás, vuelve al anterior.
     return PopScope(
-      canPop: step == _Step.cats || kind == EntryKind.transfer || widget.draft != null,
+      canPop: false,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _back();
+        if (didPop) return;
+        _atRoot ? _leave() : _back();
       },
       child: Scaffold(
         body: SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-              _header(s, jar),
-              const SizedBox(height: 12),
-              Expanded(
-                child: switch (step) {
-                  _Step.cats => _catsStep(s, jar, cats),
-                  _Step.sub => _subStep(s, jar, cats),
-                  _Step.amount => _amountStep(s, jar, accounts),
-                },
+          child: Transform.translate(
+            offset: Offset(0, _drag),
+            child: Opacity(
+              opacity: (1 - _drag / 500).clamp(0.3, 1.0),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                  // Asa y cabecera: arrastrando hacia abajo se minimiza.
+                  _dragDown(Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                    Center(
+                      child: Container(
+                        margin: const EdgeInsets.symmetric(vertical: 8),
+                        width: 36,
+                        height: 4,
+                        decoration: BoxDecoration(color: T.outline, borderRadius: BorderRadius.circular(2)),
+                      ),
+                    ),
+                    _header(s, jar),
+                    const SizedBox(height: 12),
+                  ])),
+                  Expanded(
+                    // A los lados: cambiar de tipo (las listas de dentro siguen desplazándose en su sentido).
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.translucent,
+                      onHorizontalDragStart: swipe ? (_) => _swipeDx = 0 : null,
+                      onHorizontalDragUpdate: swipe ? (d) => _swipeDx += d.delta.dx : null,
+                      onHorizontalDragEnd: swipe ? (d) => _swipeKind(_swipeDx, d.primaryVelocity ?? 0) : null,
+                      child: KeyedSubtree(key: ValueKey(kind), child: content),
+                    ),
+                  ),
+                ]),
               ),
-            ]),
+            ),
           ),
         ),
       ),
     );
   }
 
+  /// Gasto · Ingreso · Transf. · Deuda (sin botón de cerrar: se sale con atrás o deslizando hacia abajo).
   Widget _header(S s, Jar jar) {
     final a = context.accent;
+    Widget label(String t) => FittedBox(fit: BoxFit.scaleDown, child: Text(t, maxLines: 1));
     return Row(children: [
-      if (step == _Step.cats || kind == EntryKind.transfer || widget.draft != null)
-        RoundIconButton(Icons.close_rounded, tooltip: s.close, onPressed: () => Navigator.pop(context))
-      else
+      if (!_atRoot) ...[
         RoundIconButton(Icons.arrow_back_rounded, tooltip: s.back, onPressed: _back),
-      const SizedBox(width: 8),
+        const SizedBox(width: 8),
+      ],
       Expanded(
         child: GuideTarget('qe.kind', child: SegmentedButton<EntryKind>(
           showSelectedIcon: false,
@@ -413,26 +687,244 @@ class _QuickEntryPageState extends ConsumerState<QuickEntryPage> {
             side: BorderSide(color: T.outline),
             textStyle: T.tx(14, FontWeight.w700),
             minimumSize: const Size(0, 44),
+            padding: const EdgeInsets.symmetric(horizontal: 6),
           ),
           segments: [
-            ButtonSegment(value: EntryKind.expense, label: Text(s.expense)),
-            ButtonSegment(value: EntryKind.income, label: Text(s.incomeOne)),
-            ButtonSegment(value: EntryKind.transfer, label: Text(s.transferShort)),
+            ButtonSegment(value: EntryKind.expense, label: label(s.expense)),
+            ButtonSegment(value: EntryKind.income, label: label(s.incomeOne)),
+            ButtonSegment(value: EntryKind.transfer, label: label(s.transferShort)),
+            if (!_isEdit) ButtonSegment(value: EntryKind.debt, label: label(s.debtShort)),
           ],
           selected: {kind},
-          onSelectionChanged: (v) {
-            setState(() {
-              kind = v.first;
-              step = kind == EntryKind.transfer ? _Step.amount : _Step.cats;
-              chosen = null;
-              parent = null;
-              query = '';
-              searchCtrl.clear();
-            });
-            _reloadRecent();
-          },
+          onSelectionChanged: (v) => _setKind(v.first),
         )),
       ),
+    ]);
+  }
+
+  // ───────────── Deuda, paso 1: persona o entidad ─────────────
+
+  void _pickPerson({Contact? c, String? name}) {
+    HapticFeedback.selectionClick();
+    setState(() {
+      _dirty = true;
+      person = c;
+      newPerson = c == null ? name?.trim() : null;
+      debtAction = null;
+      debtTarget = null;
+      step = _Step.sub;
+      query = '';
+      searchCtrl.clear();
+    });
+  }
+
+  Widget _avatar(String name, Color color, [double r = 20]) => CircleAvatar(
+        radius: r,
+        backgroundColor: color.withValues(alpha: 0.16),
+        child: Text(name.isEmpty ? '?' : name.characters.first.toUpperCase(), style: T.tx(r * 0.8, FontWeight.w800, color)),
+      );
+
+  /// «Te debe 10 €», «Le debes 5 €» o «Estáis en paz».
+  (String, Color) _netText(S s, PersonDebt? d, String cur, String locale) {
+    if (d == null || d.net == 0) return (s.settledUp, T.textDim);
+    return d.net > 0
+        ? (s.owesMe(Money.format(d.net, cur, locale: locale)), T.income)
+        : (s.iOwe(Money.format(-d.net, cur, locale: locale)), T.expense);
+  }
+
+  Widget _personStep(S s, Jar jar) {
+    final locale = Localizations.localeOf(context).languageCode;
+    final contacts = ref.watch(contactsProvider).value ?? const <Contact>[];
+    final debts = {for (final d in ref.watch(personDebtsProvider)) d.contact.id: d};
+    final q = foldText(query.trim().toLowerCase());
+    // Primero quien tiene algo pendiente (en el orden de Deudas), luego el resto por nombre.
+    final order = [for (final d in ref.watch(personDebtsProvider)) d.contact.id];
+    final list = contacts.where((c) => q.isEmpty || foldText(c.name.toLowerCase()).contains(q)).toList()
+      ..sort((a, b) {
+        final ia = debts[a.id]?.settled == false ? order.indexOf(a.id) : 1 << 20;
+        final ib = debts[b.id]?.settled == false ? order.indexOf(b.id) : 1 << 20;
+        return ia != ib ? ia.compareTo(ib) : a.name.toLowerCase().compareTo(b.name.toLowerCase());
+      });
+    final exact = contacts.any((c) => foldText(c.name.toLowerCase()) == q);
+    return Column(children: [
+      TextField(
+        key: const ValueKey('person-search'),
+        controller: searchCtrl,
+        onChanged: (v) => setState(() => query = v),
+        onSubmitted: (v) {
+          if (v.trim().isEmpty) return;
+          final match = contacts.where((c) => foldText(c.name.toLowerCase()) == foldText(v.trim().toLowerCase())).firstOrNull;
+          _pickPerson(c: match, name: v);
+        },
+        textInputAction: TextInputAction.next,
+        textCapitalization: TextCapitalization.words,
+        style: T.tx(15, FontWeight.w500, T.text),
+        decoration: InputDecoration(
+          hintText: s.searchOrNewPerson,
+          prefixIcon: Icon(Icons.person_search_rounded, color: T.textDim),
+          fillColor: T.surf1,
+          border: OutlineInputBorder(borderRadius: BorderRadius.circular(999), borderSide: BorderSide.none),
+          contentPadding: const EdgeInsets.symmetric(vertical: 14),
+        ),
+      ),
+      const SizedBox(height: 12),
+      Expanded(
+        child: Panel(
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          radius: 24,
+          child: ListView(children: [
+            if (q.isNotEmpty && !exact)
+              ListTile(
+                minTileHeight: 56,
+                leading: _avatar(query.trim(), context.accent.color),
+                title: Text(s.newPersonNamed(query.trim()), style: T.tx(15, FontWeight.w700, context.accent.color)),
+                onTap: () => _pickPerson(name: query),
+              ),
+            if (q.isEmpty)
+              ListTile(
+                minTileHeight: 56,
+                leading: CircleAvatar(radius: 20, backgroundColor: T.surf2, child: Icon(Icons.person_add_alt_1_rounded, color: context.accent.color)),
+                title: Text(s.newPerson, style: T.tx(15, FontWeight.w700, T.text)),
+                onTap: () async {
+                  final name = await askText(context, title: s.personName);
+                  if (name != null && name.trim().isNotEmpty && mounted) {
+                    final match = contacts.where((c) => c.name.toLowerCase() == name.trim().toLowerCase()).firstOrNull;
+                    _pickPerson(c: match, name: name);
+                  }
+                },
+              ),
+            for (final c in list)
+              Builder(builder: (_) {
+                final (sub, color) = _netText(s, debts[c.id], jar.baseCurrency, locale);
+                return ListTile(
+                  minTileHeight: 56,
+                  leading: _avatar(c.name, color),
+                  title: Text(c.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: T.tx(15, FontWeight.w700, T.text)),
+                  subtitle: Text(sub, style: T.tx(12, FontWeight.w600, color)),
+                  onTap: () => _pickPerson(c: c),
+                );
+              }),
+            if (contacts.isEmpty && q.isEmpty)
+              Padding(
+                padding: const EdgeInsets.all(20),
+                child: Text(s.noPeopleYet, textAlign: TextAlign.center, style: T.tx(14, FontWeight.w500, T.textDim)),
+              ),
+          ]),
+        ),
+      ),
+    ]);
+  }
+
+  // ───────────── Deuda, paso 2: qué pasa ─────────────
+
+  Future<void> _pickAction(DebtAction a, List<AccountBalance> mine, List<AccountBalance> theirs) async {
+    final s = context.s;
+    final locale = Localizations.localeOf(context).languageCode;
+    final repay = a == DebtAction.theyRepay || a == DebtAction.iRepay;
+    final pool = a == DebtAction.lend || a == DebtAction.theyRepay ? mine : theirs;
+    if (repay && pool.isEmpty) return;
+    Account? target;
+    // Varias deudas abiertas: ¿cuál? (al prestar, también «una deuda nueva»).
+    if (pool.length == 1 && repay) {
+      target = pool.first.account;
+    } else if (pool.isNotEmpty) {
+      final r = await showOptionsSheet<String>(
+        context,
+        title: s.whichDebt,
+        options: [
+          if (!repay) (label: s.newDebtOpt, sub: s.newDebtOptSub, trailing: null, value: '', selected: false),
+          for (final b in pool)
+            (
+              label: b.account.name,
+              sub: [
+                s.pendingAmount(Money.format(b.balanceMinor.abs(), b.account.currency, locale: locale)),
+                if (b.account.dueDate != null) s.dueOn(s.shortDate(DateTime.parse(b.account.dueDate!))),
+              ].join(' · '),
+              trailing: null,
+              value: b.account.id,
+              selected: false,
+            ),
+        ],
+        icons: {'': Icons.add_rounded, for (final b in pool) b.account.id: Icons.handshake_rounded},
+      );
+      if (r == null || !mounted) return;
+      target = r.isEmpty ? null : pool.firstWhere((b) => b.account.id == r).account;
+    }
+    // Devolver o añadir a una deuda: por defecto, la cuenta de la que salió (o a la que llegó).
+    final origin = target == null ? null : await ref.read(debtsProvider).originAccount(target);
+    if (!mounted) return;
+    HapticFeedback.selectionClick();
+    setState(() {
+      _dirty = true;
+      debtAction = a;
+      debtTarget = target;
+      if (!_accountPicked) accountId = origin; // sin deuda previa: la predeterminada
+      if (repay || target != null) dueDate = null;
+      step = _Step.amount;
+    });
+  }
+
+  Widget _debtActionStep(S s, Jar jar) {
+    final locale = Localizations.localeOf(context).languageCode;
+    final name = person?.name ?? newPerson ?? '';
+    final d = person == null ? null : ref.watch(personDebtsProvider).where((x) => x.contact.id == person!.id).firstOrNull;
+    final mine = d?.open.where((b) => b.account.subtype == 'receivable').toList() ?? const <AccountBalance>[];
+    final theirs = d?.open.where((b) => b.account.subtype == 'payable').toList() ?? const <AccountBalance>[];
+    final (net, netColor) = _netText(s, d, jar.baseCurrency, locale);
+    Widget option(DebtAction a, IconData icon, String title, String sub, Color color, {bool enabled = true}) => Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: Opacity(
+            opacity: enabled ? 1 : 0.45,
+            child: Material(
+              color: T.surf1,
+              borderRadius: BorderRadius.circular(20),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(20),
+                onTap: enabled ? () => _pickAction(a, mine, theirs) : null,
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Row(children: [
+                    Container(
+                      width: 48,
+                      height: 48,
+                      decoration: BoxDecoration(color: color.withValues(alpha: 0.16), borderRadius: BorderRadius.circular(16)),
+                      child: Icon(icon, color: color),
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Text(title, style: T.tx(16, FontWeight.w800, T.text)),
+                        const SizedBox(height: 2),
+                        Text(sub, style: T.tx(12.5, FontWeight.w500, T.textDim)),
+                      ]),
+                    ),
+                    Icon(Icons.chevron_right_rounded, color: T.textDim),
+                  ]),
+                ),
+              ),
+            ),
+          ),
+        );
+    return ListView(children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(4, 4, 4, 16),
+        child: Row(children: [
+          _avatar(name, netColor, 26),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(name, maxLines: 2, overflow: TextOverflow.ellipsis, style: T.tx(22, FontWeight.w800, T.text)),
+              Text(person == null ? s.newPerson : net, style: T.tx(13, FontWeight.w600, person == null ? T.textDim : netColor)),
+            ]),
+          ),
+        ]),
+      ),
+      option(DebtAction.lend, Icons.north_east_rounded, s.lendTo, s.lendToSub, T.expense),
+      option(DebtAction.borrow, Icons.south_west_rounded, s.borrowFrom, s.borrowFromSub, T.income),
+      option(DebtAction.theyRepay, Icons.south_west_rounded, s.theyRepay, mine.isEmpty ? s.nothingOwedToMe : s.theyRepaySub, T.income,
+          enabled: mine.isNotEmpty),
+      option(DebtAction.iRepay, Icons.north_east_rounded, s.iRepay, theirs.isEmpty ? s.nothingIOwe : s.iRepaySub, T.expense,
+          enabled: theirs.isNotEmpty),
     ]);
   }
 
@@ -644,15 +1136,36 @@ class _QuickEntryPageState extends ConsumerState<QuickEntryPage> {
   Widget _amountStep(S s, Jar jar, List<AccountBalance> accounts) {
     final locale = Localizations.localeOf(context).languageCode;
     final a = context.accent;
-    final from = accounts.where((x) => x.account.id == accountId).firstOrNull ?? accounts.firstOrNull;
+    final debt = kind == EntryKind.debt;
+    final pool = debt ? _debtAccounts(accounts, jar) : accounts;
+    ref.watch(defaultAccountIdProvider);
+    final from = _accountIn(pool);
     final to = _toAccount(accounts);
-    final currency = from?.account.currency ?? jar.baseCurrency;
+    final currency = debt ? jar.baseCurrency : from?.account.currency ?? jar.baseCurrency;
     final cents = expr.cents;
-    final color = switch (kind) { EntryKind.expense => T.expense, EntryKind.income => T.income, _ => a.color }; // transferencia: el acento
+    final color = switch (kind) {
+      EntryKind.expense => T.expense,
+      EntryKind.income => T.income,
+      EntryKind.debt => _debtOut ? T.expense : T.income,
+      _ => a.color, // transferencia: el acento
+    };
     final verb = widget.draft?.isEdit == true
         ? s.saveChanges
-        : switch (kind) { EntryKind.expense => s.saveExpense, EntryKind.income => s.saveIncome, _ => s.doTransfer };
-    final unitsMode = inUnits && from?.account.assetId != null && kind != EntryKind.transfer;
+        : switch (kind) {
+            EntryKind.expense => s.saveExpense,
+            EntryKind.income => s.saveIncome,
+            EntryKind.debt => switch (debtAction) {
+                DebtAction.lend => s.lendTo,
+                DebtAction.borrow => s.borrowFrom,
+                DebtAction.theyRepay => s.theyRepay,
+                _ => s.iRepay,
+              },
+            _ => s.doTransfer,
+          };
+    final unitsMode = inUnits && from?.account.assetId != null && kind != EntryKind.transfer && !debt;
+    // Deuda nueva (no al devolver ni al añadir a una que ya existe): con concepto y fecha límite.
+    final newDebt = debt && debtTarget == null && (debtAction == DebtAction.lend || debtAction == DebtAction.borrow);
+    final target = debtTarget == null ? null : accounts.where((b) => b.account.id == debtTarget!.id).firstOrNull;
     final simple = ref.watch(settingsProvider.select((x) => x.simple));
     final shown = unitsMode
         ? (locale == 'en' ? expr.text.replaceAll(',', '.') : expr.text)
@@ -669,9 +1182,12 @@ class _QuickEntryPageState extends ConsumerState<QuickEntryPage> {
       final cur = isTo ? to?.account.id : from?.account.id;
       // Las deudas se apuntan desde Deudas (salvo que ya fuera esa la cuenta del movimiento).
       final id = await showAccountPicker(context, ref,
-          title: isTo ? s.toAccount : s.account, selected: cur, include: (x) => !Debts.isDebt(x) || x.id == cur);
+          title: isTo ? s.toAccount : (debt ? (_debtOut ? s.leavesFrom : s.arrivesTo) : s.account),
+          selected: cur,
+          include: debt ? (x) => !Debts.isDebt(x) && x.currency == jar.baseCurrency : (x) => !Debts.isDebt(x) || x.id == cur);
       if (id != null) {
         setState(() {
+          _dirty = true;
           if (isTo) {
             toAccountId = id;
           } else {
@@ -692,6 +1208,7 @@ class _QuickEntryPageState extends ConsumerState<QuickEntryPage> {
         (label: s.pickDate, sub: null, trailing: null, value: 3, selected: false),
       ]);
       if (r == null) return;
+      _dirty = true;
       if (r < 3) return setState(() => date = opts[r]);
       if (!mounted) return;
       final picked = await showDatePicker(
@@ -699,10 +1216,62 @@ class _QuickEntryPageState extends ConsumerState<QuickEntryPage> {
       if (picked != null) setState(() => date = picked);
     }
 
+    Future<void> pickDue() async {
+      final now = DateTime.now();
+      if (dueDate != null) {
+        final r = await showOptionsSheet<bool>(context, title: s.dueDateOpt, options: [
+          (label: s.pickDueDate, sub: s.shortDate(dueDate!), trailing: null, value: true, selected: false),
+          (label: s.noDueDate, sub: null, trailing: null, value: false, selected: false),
+        ], icons: {true: Icons.event_rounded, false: Icons.event_busy_rounded});
+        if (r == null) return;
+        if (!r) return setState(() => dueDate = null);
+      }
+      if (!mounted) return;
+      final picked = await showDatePicker(
+          context: context, initialDate: dueDate ?? now.add(const Duration(days: 30)), firstDate: DateTime(now.year - 1), lastDate: DateTime(now.year + 10));
+      if (picked != null) {
+        setState(() {
+          _dirty = true;
+          dueDate = picked;
+        });
+      }
+    }
+
     final keys = ['7', '8', '9', '÷', '4', '5', '6', '×', '1', '2', '3', '−', ',', '0', '⌫', '+'];
 
+    final debtWho = person?.name ?? newPerson ?? '';
     final topWidgets = <Widget>[
-      if (kind == EntryKind.transfer)
+      if (debt)
+        Center(
+          child: Material(
+            color: T.surf1,
+            borderRadius: BorderRadius.circular(999),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(999),
+              onTap: _back,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(6, 6, 16, 6),
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                  _avatar(debtWho, color, 16),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text.rich(
+                      // Primero la acción: con un nombre largo, lo que se corta es el nombre.
+                      TextSpan(children: [
+                        TextSpan(text: verb, style: T.tx(14, FontWeight.w700, T.text)),
+                        if (debtTarget != null) TextSpan(text: ' · ${debtTarget!.name}', style: T.tx(14, FontWeight.w700, T.text)),
+                        TextSpan(text: ' · $debtWho', style: T.tx(14, FontWeight.w500, T.textDim)),
+                      ]),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ]),
+              ),
+            ),
+          ),
+        )
+      else if (kind == EntryKind.transfer)
         Row(children: [
           Expanded(child: _AccountBox(label: s.from, name: from?.account.name ?? '—', onTap: () => pickAccount(isTo: false))),
           Padding(padding: EdgeInsets.symmetric(horizontal: 4), child: Icon(Icons.arrow_forward_rounded, color: T.textDim)),
@@ -738,21 +1307,37 @@ class _QuickEntryPageState extends ConsumerState<QuickEntryPage> {
           ),
         ),
       const SizedBox(height: 8),
-      Semantics(
+      _dragDown(Semantics(
         liveRegion: true,
         child: Column(children: [
           FittedBox(child: Text(shown, style: T.tx(56, FontWeight.w800, color).copyWith(letterSpacing: -1.5))),
-          SizedBox(height: 20, child: Text(expr.hasOperator ? expr.text : jar.name, style: T.tx(14, FontWeight.w500, T.textDim))),
+          SizedBox(
+            height: 20,
+            child: Text(
+              expr.hasOperator
+                  ? expr.text
+                  : target != null
+                      ? s.pendingAmount(Money.format(target.balanceMinor.abs(), currency, locale: locale))
+                      : jar.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: T.tx(14, FontWeight.w500, T.textDim),
+            ),
+          ),
         ]),
-      ),
+      )),
       const SizedBox(height: 12),
       // La cuenta, destacada (se elige sola con la cuenta por defecto de la categoría) y, en cripto, € o unidades.
       if (kind != EntryKind.transfer && from != null)
         Row(children: [
           Expanded(
-            child: GuideTarget('qe.account', child: _AccountField(account: from.account, label: s.account, onTap: () => pickAccount(isTo: false))),
+            child: GuideTarget('qe.account',
+                child: _AccountField(
+                    account: from.account,
+                    label: debt ? (_debtOut ? s.leavesFrom : s.arrivesTo) : s.account,
+                    onTap: () => pickAccount(isTo: false))),
           ),
-          if (!simple && (from.account.assetId != null || from.account.group == 'crypto') && repeat == null)
+          if (!simple && !debt && (from.account.assetId != null || from.account.group == 'crypto') && repeat == null)
             FutureBuilder<Asset?>(
               future: _assetOf(from.account),
               builder: (ctx, snap) {
@@ -795,23 +1380,41 @@ class _QuickEntryPageState extends ConsumerState<QuickEntryPage> {
       Row(children: [
         for (final o in [
           ('qe.date', Icons.calendar_today_rounded, dateText(), pickDate, false),
-          ('qe.note', Icons.notes_rounded, note.isEmpty ? s.note : note, () => setState(() => showNote = !showNote), showNote || note.isNotEmpty),
-          if (!simple && widget.draft?.isEdit != true && split == null)
+          ('qe.note', newDebt ? Icons.label_rounded : Icons.notes_rounded, note.isEmpty ? (newDebt ? s.conceptShort : s.note) : note,
+              () => setState(() => showNote = !showNote), showNote || note.isNotEmpty),
+          if (newDebt)
+            ('qe.due', Icons.event_rounded, dueDate == null ? s.dueShort : s.shortDate(dueDate!), pickDue, dueDate != null),
+          if (!simple && !debt && widget.draft?.isEdit != true && split == null)
             ('qe.repeat', Icons.event_repeat_rounded, repeat == null ? s.repeat : '${s.freqLabel(repeat!.freq, repeat!.interval)}${repeat!.time == null ? '' : ' · ${repeat!.time}'}',
                 () async {
               final (ok, c) = await showRepeatSheet(context, repeat);
-              if (ok) setState(() => repeat = c);
+              if (ok) {
+                setState(() {
+                  _dirty = true;
+                  repeat = c;
+                });
+              }
             }, repeat != null),
-          if (!simple && kind != EntryKind.transfer && chosen != null && repeat == null && !unitsMode)
+          if (!simple && kind != EntryKind.transfer && !debt && chosen != null && repeat == null && !unitsMode)
             ('qe.split', Icons.call_split_rounded, split == null ? s.split : s.splitN(split!.length), () async {
               final r = await showSplitSheet(context, ref,
                   kind: _kindKey, firstCategoryId: chosen!.id, totalCents: cents, currency: currency, current: split);
-              if (r != null) setState(() => split = r.length > 1 ? r : null);
+              if (r != null) {
+                setState(() {
+                  _dirty = true;
+                  split = r.length > 1 ? r : null;
+                });
+              }
             }, split != null),
-          if (!simple && repeat == null)
+          if (!simple && !debt && repeat == null)
             ('qe.details', Icons.more_horiz_rounded, details.count == 0 ? s.details : s.detailsN(details.count), () async {
               final r = await showDetailsSheet(context, ref, details);
-              if (r != null) setState(() => details = r);
+              if (r != null) {
+                setState(() {
+                  _dirty = true;
+                  details = r;
+                });
+              }
             }, details.count > 0),
         ])
           Expanded(
@@ -826,11 +1429,14 @@ class _QuickEntryPageState extends ConsumerState<QuickEntryPage> {
         TextField(
           autofocus: true,
           controller: TextEditingController(text: note)..selection = TextSelection.collapsed(offset: note.length),
-          onChanged: (v) => note = v,
+          onChanged: (v) {
+            note = v;
+            _dirty = true;
+          },
           onSubmitted: (_) => setState(() => showNote = false),
           textCapitalization: TextCapitalization.sentences,
           style: T.tx(15, FontWeight.w500, T.text),
-          decoration: InputDecoration(hintText: s.note, isDense: true),
+          decoration: InputDecoration(hintText: newDebt ? s.debtConceptHint : s.note, isDense: true),
         ),
       ],
     ];
@@ -850,9 +1456,17 @@ class _QuickEntryPageState extends ConsumerState<QuickEntryPage> {
                   isOp: '+−×÷'.contains(k),
                   onTap: () {
                     HapticFeedback.lightImpact();
-                    setState(() => expr = expr.press(k));
+                    setState(() {
+                      _dirty = true;
+                      expr = expr.press(k);
+                    });
                   },
-                  onLongPress: k == '⌫' ? () => setState(() => expr = const AmountExpression()) : null,
+                  onLongPress: k == '⌫'
+                      ? () => setState(() {
+                            _dirty = true;
+                            expr = const AmountExpression();
+                          })
+                      : null,
                 ),
             ],
           );
@@ -861,7 +1475,9 @@ class _QuickEntryPageState extends ConsumerState<QuickEntryPage> {
     final saveButton = GuideTarget('qe.save', child: SizedBox(
         height: 56,
         child: FilledButton(
-          onPressed: (unitsMode ? expr.value > 0 : cents > 0) && !saving ? () => _save(accounts, jar) : null,
+          onPressed: (unitsMode ? expr.value > 0 : cents > 0) && !saving && (!debt || from != null)
+              ? () => debt ? _saveDebt(accounts, jar) : _save(accounts, jar)
+              : null,
           style: FilledButton.styleFrom(
             backgroundColor: a.color,
             foregroundColor: a.ink,
@@ -899,8 +1515,8 @@ SliverGridDelegate _catGridDelegate(BuildContext context) => SliverGridDelegateW
       mainAxisExtent: 6 + 56 + 8 + 2 * MediaQuery.textScalerOf(context).scale(12) * 1.4 + 10,
     );
 
-/// Datos para abrir la entrada rápida ya rellena (p. ej. al duplicar un movimiento).
-/// La fecha no se copia: siempre es hoy.
+/// Datos para abrir la entrada rápida ya rellena: al duplicar o editar un movimiento, o el borrador guardado.
+/// Al duplicar, la fecha no se copia: siempre es hoy.
 class EntryDraft {
   final EntryKind kind;
   final String? categoryId;
@@ -919,6 +1535,22 @@ class EntryDraft {
 
   /// Unidades del original (en la escala de su activo), si se apuntó por unidades.
   final int? unitsMinor;
+
+  // ── Solo en el borrador guardado ──
+  /// Lo escrito en el teclado tal cual («12+3», «0,0005» en unidades).
+  final String? exprText;
+  final bool inUnits;
+  final String? jarId;
+  final String payee;
+  final List<String> tagIds;
+
+  /// Deuda: la persona (o el nombre de una nueva), qué pasaba, la deuda elegida y la fecha límite.
+  final String? contactId;
+  final String? personName;
+  final DebtAction? debtAction;
+  final String? debtAccountId;
+  final DateTime? dueDate;
+
   const EntryDraft(
       {required this.kind,
       this.categoryId,
@@ -930,7 +1562,17 @@ class EntryDraft {
       this.date,
       this.split,
       this.sourceTxnId,
-      this.unitsMinor});
+      this.unitsMinor,
+      this.exprText,
+      this.inUnits = false,
+      this.jarId,
+      this.payee = '',
+      this.tagIds = const [],
+      this.contactId,
+      this.personName,
+      this.debtAction,
+      this.debtAccountId,
+      this.dueDate});
 
   bool get isEdit => editTxnId != null;
 
@@ -943,6 +1585,148 @@ class EntryDraft {
     final dec = cents.toString().padLeft(2, '0');
     return '$euros,${dec.endsWith('0') ? dec[0] : dec}';
   }
+
+  Map<String, Object?> toJson() => {
+        'v': 1,
+        'kind': kind.name,
+        'cat': ?categoryId,
+        'acc': ?accountId,
+        'to': ?toAccountId,
+        'cents': amountCents,
+        'expr': ?exprText,
+        if (inUnits) 'units': true,
+        if (note.isNotEmpty) 'note': note,
+        if (date != null) 'date': dateKey(date!),
+        if (split != null) 'split': [for (final (c, v) in split!) [c, v]],
+        'jar': ?jarId,
+        if (payee.isNotEmpty) 'payee': payee,
+        if (tagIds.isNotEmpty) 'tags': tagIds,
+        'contact': ?contactId,
+        'person': ?personName,
+        if (debtAction != null) 'action': debtAction!.name,
+        'debt': ?debtAccountId,
+        if (dueDate != null) 'due': dateKey(dueDate!),
+      };
+
+  static EntryDraft? fromJson(Map<String, Object?> j) {
+    final kind = EntryKind.values.where((k) => k.name == j['kind']).firstOrNull;
+    if (kind == null) return null;
+    DateTime? day(Object? v) => v is String ? DateTime.tryParse(v) : null;
+    return EntryDraft(
+      kind: kind,
+      categoryId: j['cat'] as String?,
+      accountId: j['acc'] as String?,
+      toAccountId: j['to'] as String?,
+      amountCents: (j['cents'] as num?)?.toInt() ?? 0,
+      exprText: j['expr'] as String?,
+      inUnits: j['units'] == true,
+      note: j['note'] as String? ?? '',
+      date: day(j['date']),
+      split: (j['split'] as List?)?.map((p) => ((p as List)[0] as String, (p[1] as num).toInt())).toList(),
+      jarId: j['jar'] as String?,
+      payee: j['payee'] as String? ?? '',
+      tagIds: [for (final t in (j['tags'] as List?) ?? const []) t as String],
+      contactId: j['contact'] as String?,
+      personName: j['person'] as String?,
+      debtAction: DebtAction.values.where((a) => a.name == j['action']).firstOrNull,
+      debtAccountId: j['debt'] as String?,
+      dueDate: day(j['due']),
+    );
+  }
+}
+
+/// El borrador de la entrada rápida (uno a la vez). Solo de este móvil: no viaja en las copias ni se sincroniza.
+class QuickDraftNotifier extends Notifier<EntryDraft?> {
+  static const key = 'qeDraft';
+  bool _touched = false;
+
+  @override
+  EntryDraft? build() {
+    _load();
+    return null;
+  }
+
+  Future<void> _load() async {
+    try {
+      final raw = (await ref.read(repositoryProvider).readPrefs())[key];
+      if (_touched || raw == null || raw.isEmpty) return;
+      state = EntryDraft.fromJson((jsonDecode(raw) as Map).cast<String, Object?>());
+    } catch (_) {
+      // Un borrador ilegible no debe estorbar.
+    }
+  }
+
+  Future<void> save(EntryDraft d) {
+    _touched = true;
+    state = d;
+    return ref.read(repositoryProvider).setPref(key, jsonEncode(d.toJson()));
+  }
+
+  Future<void> clear() async {
+    _touched = true;
+    if (state == null) return;
+    state = null;
+    await ref.read(repositoryProvider).setPref(key, '');
+  }
+}
+
+final quickDraftProvider = NotifierProvider<QuickDraftNotifier, EntryDraft?>(QuickDraftNotifier.new);
+
+/// Ajustes de la entrada rápida: guardar borrador al salir y deslizar para cambiar de tipo (los dos activos de inicio).
+class QuickEntryOptionsNotifier extends Notifier<({bool drafts, bool swipe})> {
+  bool _touched = false;
+
+  @override
+  ({bool drafts, bool swipe}) build() {
+    _load();
+    return (drafts: true, swipe: true);
+  }
+
+  Future<void> _load() async {
+    try {
+      final p = await ref.read(repositoryProvider).readPrefs();
+      if (!_touched) state = (drafts: p['qeDrafts'] != '0', swipe: p['qeSwipe'] != '0');
+    } catch (_) {}
+  }
+
+  Future<void> setDrafts(bool v) async {
+    _touched = true;
+    state = (drafts: v, swipe: state.swipe);
+    try {
+      await ref.read(repositoryProvider).setPref('qeDrafts', v ? '1' : '0');
+      if (!v) await ref.read(quickDraftProvider.notifier).clear();
+    } catch (e, st) {
+      DebugLog.error('ajustes', e, st);
+    }
+  }
+
+  Future<void> setSwipe(bool v) async {
+    _touched = true;
+    state = (drafts: state.drafts, swipe: v);
+    try {
+      await ref.read(repositoryProvider).setPref('qeSwipe', v ? '1' : '0');
+    } catch (e, st) {
+      DebugLog.error('ajustes', e, st);
+    }
+  }
+}
+
+final quickEntryOptionsProvider =
+    NotifierProvider<QuickEntryOptionsNotifier, ({bool drafts, bool swipe})>(QuickEntryOptionsNotifier.new);
+
+/// «Gasto · Supermercado · 12,50 €» / «Deuda · Juan · 20,00 €»: para la barra del borrador.
+String draftSummary(S s, EntryDraft d, List<Category> cats, String currency, String locale) {
+  final kind = switch (d.kind) {
+    EntryKind.expense => s.expense,
+    EntryKind.income => s.incomeOne,
+    EntryKind.transfer => s.transferShort,
+    EntryKind.debt => s.debtShort,
+  };
+  final what = d.kind == EntryKind.debt ? d.personName : cats.where((c) => c.id == d.categoryId).firstOrNull?.name;
+  final amount = d.inUnits
+      ? (d.exprText != null && d.exprText != '0' ? d.exprText : null)
+      : (d.amountCents > 0 ? Money.format(d.amountCents, currency, locale: locale) : null);
+  return [kind, ?what, ?amount].join(' · ');
 }
 
 class _CatCell extends StatelessWidget {
@@ -962,7 +1746,7 @@ class _CatCell extends StatelessWidget {
           child: Column(children: [
             icon,
             const SizedBox(height: 8),
-            Text(name, textAlign: TextAlign.center, maxLines: 2, overflow: TextOverflow.ellipsis, style: T.tx(12, FontWeight.w600, T.text)),
+            WordSafeText(name, style: T.tx(12, FontWeight.w600, T.text)),
           ]),
         ),
       );
@@ -1132,7 +1916,10 @@ class _OptionButton extends StatelessWidget {
             const SizedBox(height: 3),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 4),
-              child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: T.tx(11.5, FontWeight.w700, active ? a.light : T.text)),
+              // Una palabra corta (Repetir, Detalles) se reduce para verse entera; un texto largo (la nota) se corta.
+              child: !label.contains(' ') && label.length <= 12
+                  ? FittedBox(fit: BoxFit.scaleDown, child: Text(label, maxLines: 1, style: T.tx(11.5, FontWeight.w700, active ? a.light : T.text)))
+                  : Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: T.tx(11.5, FontWeight.w700, active ? a.light : T.text)),
             ),
           ]),
         ),

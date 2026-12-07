@@ -196,7 +196,7 @@ class TrashPage extends ConsumerWidget {
                       final r = await showOptionsSheet<String>(context, title: s.deletedOn(s.shortDate(DateTime.fromMillisecondsSinceEpoch(v.txn.deletedAt!))), options: [
                         (label: s.restore, sub: null, trailing: null, value: 'restore', selected: false),
                         (label: s.deleteForever, sub: s.cantUndo, trailing: null, value: 'purge', selected: false),
-                      ]);
+                      ], icons: const {'restore': Icons.restore_rounded, 'purge': Icons.delete_forever_rounded}, danger: const {'purge'});
                       if (r == 'restore') {
                         await repo.restoreFromTrash(v.txn.id);
                         if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s.restored)));
@@ -228,7 +228,7 @@ class TagsPayeesPage extends ConsumerWidget {
       final r = await showOptionsSheet<String>(context, title: initial, options: [
         (label: s.rename, sub: null, trailing: null, value: 'rename', selected: false),
         (label: s.delete, sub: null, trailing: null, value: 'delete', selected: false),
-      ]);
+      ], icons: const {'rename': Icons.edit_rounded, 'delete': Icons.delete_outline_rounded}, danger: const {'delete'});
       if (!context.mounted) return;
       if (r == 'rename') {
         final v = await askText(context, title: title, initial: initial);
@@ -402,7 +402,7 @@ Future<void> showAttachmentsSheet(BuildContext context, WidgetRef ref, TxnView v
                           onLongPress: () async {
                             final ok = await showOptionsSheet<bool>(ctx, title: a.filename, options: [
                               (label: s.delete, sub: null, trailing: null, value: true, selected: false),
-                            ]);
+                            ], icons: const {true: Icons.delete_outline_rounded}, danger: const {true});
                             if (ok == true) await repo.deleteAttachment(a.id);
                           },
                           child: ClipRRect(

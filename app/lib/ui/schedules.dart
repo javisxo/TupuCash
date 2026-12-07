@@ -222,7 +222,7 @@ class SchedulesPage extends ConsumerWidget {
         selected: false
       ),
       (label: s.endSchedule, sub: s.endScheduleHint, trailing: null, value: 'end', selected: false),
-    ]);
+    ], icons: const {'amount': Icons.euro_rounded, 'freq': Icons.event_repeat_rounded, 'time': Icons.schedule_rounded, 'auto': Icons.bolt_rounded, 'remind': Icons.notifications_active_rounded});
     if (r == null || !context.mounted) return;
     switch (r) {
       case 'amount':

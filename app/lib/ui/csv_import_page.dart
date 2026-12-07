@@ -17,6 +17,7 @@ import '../state/providers.dart';
 import 'import_page.dart';
 import 'jar_picker.dart' show replaceEmptyJar;
 import 'money_pro_repair_page.dart';
+import 'balance.dart';
 import 'theme.dart';
 import 'widgets.dart';
 import 'guide.dart';
@@ -350,7 +351,6 @@ class _CsvImportPageState extends ConsumerState<CsvImportPage> {
     final header = m.hasHeader && t.rows.isNotEmpty ? t.rows.first : const <String>[];
     final body = m.hasHeader ? t.rows.skip(1).toList() : t.rows;
     final jar = ref.watch(currentJarProvider);
-    final accounts = (ref.watch(accountsProvider).value ?? const <AccountBalance>[]).map((b) => b.account).toList();
     final hasAccountCol = m.roles.contains(ColumnRole.account);
     final cur = jar?.baseCurrency ?? 'EUR';
     Widget label(String text) => Padding(padding: const EdgeInsets.fromLTRB(4, 18, 4, 8), child: Text(text, style: T.tx(13, FontWeight.w700, T.textDim)));
@@ -447,21 +447,11 @@ class _CsvImportPageState extends ConsumerState<CsvImportPage> {
         if (!hasAccountCol) ...[
           const SizedBox(height: 10),
           if (!newJar)
-            Panel(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-              child: DropdownButton<String?>(
-                isExpanded: true,
-                value: accountId,
-                underline: const SizedBox.shrink(),
-                dropdownColor: T.surf2,
-                hint: Text(s.targetAccount),
-                style: T.tx(15, FontWeight.w600, T.text),
-                items: [
-                  for (final a in accounts) DropdownMenuItem<String?>(value: a.id, child: Text(a.name)),
-                  DropdownMenuItem<String?>(value: null, child: Text(s.newAccountOpt)),
-                ],
-                onChanged: (v) => setState(() => accountId = v),
-              ),
+            AccountPickerField(
+              label: s.targetAccount,
+              value: accountId,
+              noneLabel: s.newAccountOpt,
+              onChanged: (v) => setState(() => accountId = v),
             ),
           if (newJar || accountId == null) ...[
             const SizedBox(height: 10),

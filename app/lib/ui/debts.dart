@@ -11,6 +11,7 @@ import '../data/repository.dart';
 import '../l10n/strings.dart';
 import '../state/providers.dart';
 import 'fund.dart' show parseUserNumber;
+import 'balance.dart';
 import 'theme.dart';
 import 'txn_actions.dart';
 import 'widgets.dart';
@@ -158,7 +159,7 @@ class DebtsPage extends ConsumerWidget {
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Text(d.contact.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: T.tx(15, FontWeight.w700, T.text)),
-                Text(sub, style: T.tx(12, FontWeight.w500, T.textDim)),
+                Text(d.settled ? sub : '$sub · ${s.debtsCount(d.open.length)}', style: T.tx(12, FontWeight.w500, T.textDim)),
                 ?badge,
               ]),
             ),
@@ -186,7 +187,7 @@ class DebtsPage extends ConsumerWidget {
                   Text(label, style: T.tx(13, FontWeight.w500, T.textDim)),
                   FittedBox(
                     fit: BoxFit.scaleDown,
-                    child: Text(Money.formatShort(v, cur, locale: locale), style: T.tx(20, FontWeight.w800, color)),
+                    child: Text(Money.format(v, cur, locale: locale), style: T.tx(20, FontWeight.w800, color)),
                   ),
                 ]),
               ),
@@ -198,7 +199,7 @@ class DebtsPage extends ConsumerWidget {
             child: Text(s.debtsEmptyHint, textAlign: TextAlign.center, style: T.tx(14, FontWeight.w500, T.textDim)),
           ),
         if (open.isNotEmpty) ...[
-          const SizedBox(height: 12),
+          SectionLabel(s.peopleAndEntities),
           Panel(padding: const EdgeInsets.symmetric(vertical: 4), child: Column(children: [for (final d in open) row(d)])),
         ],
         if (settled.isNotEmpty) ...[
@@ -210,7 +211,8 @@ class DebtsPage extends ConsumerWidget {
   }
 }
 
-/// Lo que hay con una persona: neto, pendiente desde, fecha límite, devolver, prestar más, condonar e historial.
+/// Una persona o entidad: el neto arriba, «Editar persona» y «Nueva deuda» bien a la vista, y cada deuda en su tarjeta
+/// (lo que te debe y lo que le debes), con su vencimiento, sus acciones y su historial.
 class PersonDebtPage extends ConsumerWidget {
   final String contactId;
   const PersonDebtPage({super.key, required this.contactId});
@@ -226,21 +228,98 @@ class PersonDebtPage extends ConsumerWidget {
     String money(int v) => Money.format(v, cur, locale: locale);
     final color = d.net > 0 ? T.income : (d.net < 0 ? T.expense : T.text);
 
-    Future<void> rename() async {
-      final v = await askText(context, title: s.renamePerson, initial: d.contact.name);
+    Future<void> editPerson() async {
+      final v = await askText(context, title: s.editPerson, initial: d.contact.name, hint: s.personName);
       if (v != null && v.trim().isNotEmpty) await debts.renameContact(contactId, v, locale);
     }
 
-    Future<void> setDue(Account acc) async {
-      final now = DateTime.now();
-      final initial = acc.dueDate == null ? addDays(now, 30) : parseDateKey(acc.dueDate!);
-      final picked = await showDatePicker(context: context, initialDate: initial, firstDate: DateTime(now.year - 5), lastDate: DateTime(now.year + 10));
-      if (picked != null) await debts.setDueDate(acc.id, dateKey(picked));
+    final owed = d.open.where((b) => b.account.subtype == 'receivable').toList();
+    final owe = d.open.where((b) => b.account.subtype == 'payable').toList();
+    return Scaffold(
+      appBar: AppBar(title: Text(d.contact.name, style: T.tx(20, FontWeight.w800, T.text)), backgroundColor: T.bg),
+      body: ListView(padding: const EdgeInsets.fromLTRB(16, 8, 16, 24), children: [
+        Panel(
+          padding: const EdgeInsets.fromLTRB(20, 18, 20, 16),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Text(d.settled ? s.settledUp : (d.net > 0 ? s.owesMe(money(d.net)) : (d.net < 0 ? s.iOwe(money(-d.net)) : s.settledUp)),
+                style: T.tx(13, FontWeight.w600, T.textDim)),
+            FittedBox(
+              alignment: Alignment.centerLeft,
+              fit: BoxFit.scaleDown,
+              child: Text(money(d.net.abs()), style: T.tx(32, FontWeight.w800, color)),
+            ),
+            if (d.owedToMe != 0 && d.iOwe != 0)
+              Text('${s.owesMe(money(d.owedToMe))} · ${s.iOwe(money(d.iOwe))}', style: T.tx(13, FontWeight.w600, T.textDim)),
+            const SizedBox(height: 14),
+            Row(children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: editPerson,
+                  icon: const Icon(Icons.person_rounded, size: 18),
+                  label: Text(s.editPerson, maxLines: 1, overflow: TextOverflow.ellipsis),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: FilledButton.icon(
+                  onPressed: () => Navigator.push(context, appPageRoute(builder: (_) => NewDebtPage(contactName: d.contact.name, lend: d.net >= 0))),
+                  icon: const Icon(Icons.add_rounded, size: 18),
+                  label: Text(s.newDebt, maxLines: 1, overflow: TextOverflow.ellipsis),
+                ),
+              ),
+            ]),
+          ]),
+        ),
+        if (owed.isNotEmpty) ...[
+          SectionLabel(s.owesMeSection),
+          for (final b in owed) Padding(padding: const EdgeInsets.only(bottom: 10), child: DebtCard(debt: b, person: d.contact)),
+        ],
+        if (owe.isNotEmpty) ...[
+          SectionLabel(s.iOweSection),
+          for (final b in owe) Padding(padding: const EdgeInsets.only(bottom: 10), child: DebtCard(debt: b, person: d.contact)),
+        ],
+        if (d.closed.isNotEmpty) ...[
+          SectionLabel(s.settledDebts),
+          for (final b in d.closed) Padding(padding: const EdgeInsets.only(bottom: 10), child: DebtCard(debt: b, person: d.contact)),
+        ],
+      ]),
+    );
+  }
+}
+
+/// Una deuda: concepto, lo pendiente, desde cuándo, vencimiento y sus acciones (devolver, añadir, editar, condonar) e
+/// historial.
+class DebtCard extends ConsumerStatefulWidget {
+  final AccountBalance debt;
+  final Contact person;
+  const DebtCard({super.key, required this.debt, required this.person});
+  @override
+  ConsumerState<DebtCard> createState() => _DebtCardState();
+}
+
+class _DebtCardState extends ConsumerState<DebtCard> {
+  bool history = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = context.s;
+    final locale = _locale(context);
+    final b = widget.debt;
+    final cur = b.account.currency;
+    final debts = ref.read(debtsProvider);
+    String money(int v) => Money.format(v, cur, locale: locale);
+    final receivable = b.account.subtype == 'receivable';
+    final pending = b.balanceMinor.abs();
+    final color = pending == 0 ? T.textDim : (receivable ? T.income : T.expense);
+    final today = dateKey(DateTime.now());
+
+    Future<void> edit() async {
+      final r = await showDebtEditSheet(context, concept: b.account.name, due: b.account.dueDate);
+      if (r != null) await debts.editDebt(b.account.id, concept: r.concept, dueDate: r.due);
     }
 
-    Future<void> forgive(AccountBalance b) async {
-      final receivable = b.account.subtype == 'receivable';
-      final amount = money(b.balanceMinor.abs());
+    Future<void> forgive() async {
+      final amount = money(pending);
       final ok = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
@@ -253,83 +332,117 @@ class PersonDebtPage extends ConsumerWidget {
           ],
         ),
       );
-      if (ok == true) await debts.forgive(debt: b.account, date: dateKey(DateTime.now()), locale: locale);
+      if (ok == true) await debts.forgive(debt: b.account, date: today, locale: locale);
     }
 
-    Widget side(AccountBalance b) {
-      final receivable = b.account.subtype == 'receivable';
-      final pending = b.balanceMinor.abs();
-      return Panel(
-        padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          Text(receivable ? s.owesMe(money(pending)) : s.iOwe(money(pending)),
-              style: T.tx(16, FontWeight.w800, pending == 0 ? T.textDim : (receivable ? T.income : T.expense))),
-          FutureBuilder<String?>(
-            key: ValueKey('since-${b.account.id}-${b.balanceMinor}'),
-            future: debts.outstandingSince(b.account.id),
-            builder: (ctx, snap) {
-              final since = snap.data;
-              if (since == null || pending == 0) return const SizedBox.shrink();
-              final days = DateTime.now().difference(parseDateKey(since)).inDays;
-              return Text(s.pendingSince(_date(s, since), days), style: T.tx(12, FontWeight.w500, T.textDim));
-            },
-          ),
-          if (receivable && pending > 0) _OpportunityCost(account: b.account, pending: pending),
-          if (pending > 0)
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: Icon(Icons.event_rounded, color: T.textDim),
-              title: Text(b.account.dueDate == null ? s.noDueDate : s.dueOn(_date(s, b.account.dueDate!)),
-                  style: T.tx(14, FontWeight.w600, b.account.dueDate != null && b.account.dueDate!.compareTo(dateKey(DateTime.now())) < 0 ? T.warning : T.text)),
-              trailing: b.account.dueDate == null
-                  ? Icon(Icons.chevron_right_rounded, color: T.textFaint)
-                  : IconButton(tooltip: s.clear, icon: Icon(Icons.close_rounded, color: T.textDim), onPressed: () => debts.setDueDate(b.account.id, null)),
-              onTap: () => setDue(b.account),
-            ),
-          Wrap(spacing: 8, runSpacing: 8, children: [
-            if (pending > 0)
-              FilledButton.icon(
-                onPressed: () => showRepaySheet(context, ref, b),
-                icon: const Icon(Icons.undo_rounded, size: 18),
-                label: Text(receivable ? s.theyRepay : s.iRepay, style: T.tx(13, FontWeight.w700)),
+    return Panel(
+      padding: const EdgeInsets.fromLTRB(16, 14, 8, 8),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(b.account.name, maxLines: 2, overflow: TextOverflow.ellipsis, style: T.tx(16, FontWeight.w800, T.text)),
+              FutureBuilder<String?>(
+                key: ValueKey('since-${b.account.id}-${b.balanceMinor}'),
+                future: debts.outstandingSince(b.account.id),
+                builder: (ctx, snap) {
+                  final since = snap.data;
+                  if (since == null || pending == 0) return const SizedBox.shrink();
+                  final days = DateTime.now().difference(parseDateKey(since)).inDays;
+                  return Text(s.pendingSince(_date(s, since), days), style: T.tx(12, FontWeight.w500, T.textDim));
+                },
               ),
-            OutlinedButton.icon(
-              onPressed: () => Navigator.push(context,
-                  appPageRoute(builder: (_) => NewDebtPage(contactName: d.contact.name, lend: receivable))),
-              icon: const Icon(Icons.add_rounded, size: 18),
-              label: Text(receivable ? s.lendMore : s.borrowMore, style: T.tx(13, FontWeight.w700)),
-            ),
-            if (pending > 0)
-              TextButton(onPressed: () => forgive(b), child: Text(s.forgiveRest, style: T.tx(13, FontWeight.w700, T.textDim))),
-          ]),
+            ]),
+          ),
+          const SizedBox(width: 8),
+          Text(pending == 0 ? s.settledUp : money(pending), style: T.tx(16, FontWeight.w800, color)),
+          IconButton(tooltip: s.editDebt, icon: Icon(Icons.edit_rounded, size: 20, color: T.textDim), onPressed: edit),
         ]),
-      );
-    }
-
-    final ids = [d.receivable?.account.id, d.payable?.account.id].whereType<String>().toList();
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(d.contact.name, style: T.tx(20, FontWeight.w800, T.text)),
-        backgroundColor: T.bg,
-        actions: [IconButton(tooltip: s.renamePerson, icon: const Icon(Icons.edit_rounded), onPressed: rename)],
-      ),
-      body: ListView(padding: const EdgeInsets.fromLTRB(16, 8, 16, 24), children: [
-        Panel(
-          padding: const EdgeInsets.fromLTRB(20, 18, 20, 18),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(d.settled ? s.settledUp : (d.net >= 0 ? s.owedToMe : s.iOweLabel), style: T.tx(13, FontWeight.w500, T.textDim)),
-            FittedBox(fit: BoxFit.scaleDown, child: Text(money(d.net.abs()), style: T.tx(32, FontWeight.w800, color))),
-            if (d.owedToMe != 0 && d.iOwe != 0)
-              Text('${s.owesMe(money(d.owedToMe))} · ${s.iOwe(money(d.iOwe))}', style: T.tx(13, FontWeight.w600, T.textDim)),
-          ]),
+        if (receivable && pending > 0) _OpportunityCost(account: b.account, pending: pending),
+        if (pending > 0 && b.account.dueDate != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Row(children: [
+              Icon(Icons.event_rounded, size: 18, color: b.account.dueDate!.compareTo(today) < 0 ? T.warning : T.textDim),
+              const SizedBox(width: 8),
+              Text(s.dueOn(_date(s, b.account.dueDate!)),
+                  style: T.tx(13, FontWeight.w600, b.account.dueDate!.compareTo(today) < 0 ? T.warning : T.text)),
+            ]),
+          ),
+        const SizedBox(height: 10),
+        Wrap(spacing: 8, runSpacing: 8, children: [
+          if (pending > 0)
+            FilledButton.icon(
+              onPressed: () => showRepaySheet(context, ref, b),
+              icon: const Icon(Icons.undo_rounded, size: 18),
+              label: Text(receivable ? s.theyRepay : s.iRepay, style: T.tx(13, FontWeight.w700)),
+            ),
+          OutlinedButton.icon(
+            onPressed: () => Navigator.push(context,
+                appPageRoute(builder: (_) => NewDebtPage(contactName: widget.person.name, lend: receivable, intoDebt: b.account))),
+            icon: const Icon(Icons.add_rounded, size: 18),
+            label: Text(receivable ? s.lendMore : s.borrowMore, style: T.tx(13, FontWeight.w700)),
+          ),
+          if (pending > 0) TextButton(onPressed: forgive, child: Text(s.forgiveRest, style: T.tx(13, FontWeight.w700, T.textDim))),
+        ]),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            onPressed: () => setState(() => history = !history),
+            icon: Icon(history ? Icons.expand_less_rounded : Icons.expand_more_rounded, size: 18),
+            label: Text(history ? s.hideHistory : s.showHistory, style: T.tx(13, FontWeight.w600)),
+          ),
         ),
-        if (d.receivable != null) ...[const SizedBox(height: 12), side(d.receivable!)],
-        if (d.payable != null) ...[const SizedBox(height: 12), side(d.payable!)],
-        SectionLabel(s.history),
-        _History(accountIds: ids),
+        if (history) _History(accountIds: [b.account.id]),
       ]),
     );
   }
+}
+
+/// Editar una deuda: su concepto y su vencimiento (o quitarlo).
+Future<({String concept, String? due})?> showDebtEditSheet(BuildContext context, {required String concept, required String? due}) {
+  final s = context.s;
+  final ctrl = TextEditingController(text: concept);
+  var d = due;
+  return showModalBottomSheet<({String concept, String? due})>(
+    context: context,
+    isScrollControlled: true,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, set) => Padding(
+        padding: EdgeInsets.fromLTRB(16, 0, 16, 16 + MediaQuery.viewInsetsOf(ctx).bottom),
+        child: SafeArea(
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Text(s.editDebt, style: T.tx(18, FontWeight.w800, T.text)),
+            const SizedBox(height: 12),
+            TextField(
+              controller: ctrl,
+              autofocus: true,
+              textCapitalization: TextCapitalization.sentences,
+              decoration: InputDecoration(labelText: s.debtConcept, hintText: s.debtConceptHint),
+            ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(Icons.event_rounded, color: T.textDim),
+              title: Text(s.dueDateOpt, style: T.tx(12, FontWeight.w500, T.textDim)),
+              subtitle: Text(d == null ? s.noDueDate : _date(s, d!), style: T.tx(15, FontWeight.w600, T.text)),
+              trailing: d == null ? null : IconButton(tooltip: s.clear, icon: Icon(Icons.close_rounded, color: T.textDim), onPressed: () => set(() => d = null)),
+              onTap: () async {
+                final now = DateTime.now();
+                final p = await showDatePicker(
+                    context: ctx, initialDate: d == null ? addDays(now, 30) : parseDateKey(d!), firstDate: DateTime(now.year - 5), lastDate: DateTime(now.year + 10));
+                if (p != null) set(() => d = dateKey(p));
+              },
+            ),
+            const SizedBox(height: 8),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, (concept: ctrl.text.trim().isEmpty ? concept : ctrl.text.trim(), due: d)),
+              child: Text(s.save),
+            ),
+          ]),
+        ),
+      ),
+    ),
+  );
 }
 
 /// Lo que se deja de ganar si lo prestado salió de cuentas remuneradas (informativo).
@@ -409,11 +522,16 @@ Future<void> showRepaySheet(BuildContext context, WidgetRef ref, AccountBalance 
       .where((x) => !Debts.isDebt(x) && x.currency == debt.account.currency)
       .toList();
   if (accounts.isEmpty) return;
+  // Por defecto, la cuenta de la que salió (o a la que llegó) la deuda; si no, la predeterminada de la hucha.
+  final origin = await ref.read(debtsProvider).originAccount(debt.account);
+  final def = ref.read(defaultAccountIdProvider);
+  final initial = [origin, def].where((id) => accounts.any((a) => a.id == id)).firstOrNull ?? accounts.first.id;
+  if (!context.mounted) return;
   final r = await showModalBottomSheet<({int cents, String accountId, DateTime date})>(
     context: context,
     isScrollControlled: true,
     backgroundColor: T.surf1,
-    builder: (ctx) => _RepaySheet(debt: debt, accounts: accounts),
+    builder: (ctx) => _RepaySheet(debt: debt, accounts: accounts, initialAccountId: initial),
   );
   if (r == null) return;
   await ref.read(debtsProvider).repay(debt: debt.account, accountId: r.accountId, amountMinor: r.cents, date: dateKey(r.date));
@@ -422,7 +540,8 @@ Future<void> showRepaySheet(BuildContext context, WidgetRef ref, AccountBalance 
 class _RepaySheet extends StatefulWidget {
   final AccountBalance debt;
   final List<Account> accounts;
-  const _RepaySheet({required this.debt, required this.accounts});
+  final String initialAccountId;
+  const _RepaySheet({required this.debt, required this.accounts, required this.initialAccountId});
 
   @override
   State<_RepaySheet> createState() => _RepaySheetState();
@@ -430,7 +549,7 @@ class _RepaySheet extends StatefulWidget {
 
 class _RepaySheetState extends State<_RepaySheet> {
   late final amount = TextEditingController();
-  late String accountId = widget.accounts.first.id;
+  late String accountId = widget.initialAccountId;
   DateTime date = DateTime.now();
 
   @override
@@ -465,12 +584,10 @@ class _RepaySheetState extends State<_RepaySheet> {
           onChanged: (_) => setState(() {}),
         ),
         const SizedBox(height: 12),
-        DropdownButtonFormField<String>(
-          initialValue: accountId,
-          isExpanded: true,
-          dropdownColor: T.surf2,
-          decoration: InputDecoration(labelText: receivable ? s.repayTo : s.repayFrom),
-          items: [for (final x in widget.accounts) DropdownMenuItem(value: x.id, child: Text(x.name))],
+        AccountPickerField(
+          label: receivable ? s.repayTo : s.repayFrom,
+          value: accountId,
+          include: (a) => widget.accounts.any((x) => x.id == a.id),
           onChanged: (v) => setState(() => accountId = v ?? accountId),
         ),
         ListTile(
@@ -499,7 +616,10 @@ class _RepaySheetState extends State<_RepaySheet> {
 class NewDebtPage extends ConsumerStatefulWidget {
   final String? contactName;
   final bool lend;
-  const NewDebtPage({super.key, this.contactName, this.lend = true});
+
+  /// Añadir a esta deuda («Prestar más») en vez de crear otra.
+  final Account? intoDebt;
+  const NewDebtPage({super.key, this.contactName, this.lend = true, this.intoDebt});
 
   @override
   ConsumerState<NewDebtPage> createState() => _NewDebtPageState();
@@ -510,34 +630,56 @@ class _NewDebtPageState extends ConsumerState<NewDebtPage> {
   late final person = TextEditingController(text: widget.contactName ?? '');
   final amount = TextEditingController();
   final note = TextEditingController();
+  final concept = TextEditingController();
   String? accountId;
   DateTime date = DateTime.now();
   DateTime? due;
   bool saving = false;
+
+  /// Cuenta propuesta: al añadir a una deuda, la de la que salió (o a la que llegó); si no, la predeterminada.
+  String? _origin;
+
+  String? _defaultIn(List<Account> accounts) {
+    final def = ref.read(defaultAccountIdProvider);
+    return [_origin, def].where((id) => accounts.any((a) => a.id == id)).firstOrNull ?? accounts.firstOrNull?.id;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    final into = widget.intoDebt;
+    if (into != null) {
+      ref.read(debtsProvider).originAccount(into).then((id) {
+        if (mounted && id != null) setState(() => _origin = id);
+      }).catchError((Object _) {});
+    }
+  }
 
   @override
   void dispose() {
     person.dispose();
     amount.dispose();
     note.dispose();
+    concept.dispose();
     super.dispose();
   }
 
   Future<void> _save(String jarId, List<Account> accounts) async {
     final v = parseUserNumber(amount.text);
-    final acc = accountId ?? accounts.firstOrNull?.id;
+    final acc = accountId ?? _defaultIn(accounts);
     if (v == null || v <= 0 || acc == null || person.text.trim().isEmpty) return;
     setState(() => saving = true);
     final locale = _locale(context);
     final debts = ref.read(debtsProvider);
     final contact = await debts.contactNamed(jarId, person.text);
     final args = (cents: (v * 100).round(), date: dateKey(date), due: due == null ? null : dateKey(due!));
+    final into = widget.intoDebt?.id;
     if (lend) {
       await debts.lend(jarId: jarId, contactId: contact, accountId: acc, amountMinor: args.cents, date: args.date,
-          locale: locale, note: note.text.trim(), dueDate: args.due);
+          locale: locale, note: note.text.trim(), dueDate: args.due, concept: concept.text.trim(), intoDebtId: into);
     } else {
       await debts.borrow(jarId: jarId, contactId: contact, accountId: acc, amountMinor: args.cents, date: args.date,
-          locale: locale, note: note.text.trim(), dueDate: args.due);
+          locale: locale, note: note.text.trim(), dueDate: args.due, concept: concept.text.trim(), intoDebtId: into);
     }
     if (mounted) Navigator.pop(context);
   }
@@ -548,6 +690,7 @@ class _NewDebtPageState extends ConsumerState<NewDebtPage> {
     final a = context.accent;
     final jar = ref.watch(currentJarProvider);
     final contacts = ref.watch(contactsProvider).value ?? const <Contact>[];
+    ref.watch(defaultAccountIdProvider);
     if (jar == null) return const Scaffold(body: SizedBox.shrink());
     final accounts = (ref.watch(accountsProvider).value ?? const <AccountBalance>[])
         .map((b) => b.account)
@@ -559,10 +702,13 @@ class _NewDebtPageState extends ConsumerState<NewDebtPage> {
       return showDatePicker(context: context, initialDate: initial, firstDate: DateTime(now.year - 10), lastDate: DateTime(now.year + 10));
     }
 
+    final into = widget.intoDebt;
     return Scaffold(
-      appBar: AppBar(title: Text(s.newDebt, style: T.tx(20, FontWeight.w800, T.text)), backgroundColor: T.bg),
+      appBar: AppBar(
+          title: Text(into != null ? s.addToDebt(into.name) : s.newDebt, maxLines: 1, overflow: TextOverflow.ellipsis, style: T.tx(20, FontWeight.w800, T.text)),
+          backgroundColor: T.bg),
       body: ListView(padding: const EdgeInsets.fromLTRB(16, 8, 16, 24), children: [
-        SegmentedButton<bool>(
+        if (into == null) SegmentedButton<bool>(
           showSelectedIcon: false,
           segments: [ButtonSegment(value: true, label: Text(s.iLend)), ButtonSegment(value: false, label: Text(s.iBorrow))],
           selected: {lend},
@@ -577,7 +723,7 @@ class _NewDebtPageState extends ConsumerState<NewDebtPage> {
           ]),
         ),
         const SizedBox(height: 12),
-        Autocomplete<String>(
+        if (into == null) Autocomplete<String>(
           initialValue: TextEditingValue(text: person.text),
           optionsBuilder: (v) {
             final q = v.text.trim().toLowerCase();
@@ -592,6 +738,14 @@ class _NewDebtPageState extends ConsumerState<NewDebtPage> {
             onChanged: (v) => setState(() => person.text = v),
           ),
         ),
+        if (into == null) ...[
+          const SizedBox(height: 12),
+          TextField(
+            controller: concept,
+            textCapitalization: TextCapitalization.sentences,
+            decoration: InputDecoration(labelText: s.debtConcept, hintText: s.debtConceptHint),
+          ),
+        ],
         const SizedBox(height: 12),
         TextField(
           controller: amount,
@@ -600,12 +754,10 @@ class _NewDebtPageState extends ConsumerState<NewDebtPage> {
           onChanged: (_) => setState(() {}),
         ),
         const SizedBox(height: 12),
-        DropdownButtonFormField<String>(
-          initialValue: accountId ?? accounts.firstOrNull?.id,
-          isExpanded: true,
-          dropdownColor: T.surf2,
-          decoration: InputDecoration(labelText: lend ? s.leavesFrom : s.arrivesTo),
-          items: [for (final x in accounts) DropdownMenuItem(value: x.id, child: Text(x.name))],
+        AccountPickerField(
+          label: lend ? s.leavesFrom : s.arrivesTo,
+          value: accountId ?? _defaultIn(accounts),
+          include: (a) => accounts.any((x) => x.id == a.id),
           onChanged: (v) => setState(() => accountId = v),
         ),
         const SizedBox(height: 4),

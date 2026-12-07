@@ -208,11 +208,32 @@ class Investments {
     });
   }
 
+  /// Quita una valoración que ya no hace falta, sin tocar lo que ya estaba quitado.
+  Future<void> _dropReval(String txnId, int now) async {
+    await (db.update(db.txns)..where((t) => t.id.equals(txnId) & t.deletedAt.isNull()))
+        .write(TxnsCompanion(deletedAt: Value(now), updatedAt: Value(now)));
+    await (db.update(db.txnLines)..where((l) => l.transactionId.equals(txnId) & l.deletedAt.isNull()))
+        .write(TxnLinesCompanion(deletedAt: Value(now), updatedAt: Value(now)));
+  }
+
+  /// ¿La valoración [txnId] ya está guardada exactamente así? (Entonces no se reescribe: cada reescritura se
+  /// sincronizaría con todos los dispositivos aunque no cambie nada.)
+  Future<bool> _revalUnchanged(String txnId, String lineId, String catLineId, int diff, int? quantity, String? catId) async {
+    final t = await (db.select(db.txns)..where((x) => x.id.equals(txnId))).getSingleOrNull();
+    if (t == null || t.deletedAt != null) return false;
+    final lines = {for (final l in await (db.select(db.txnLines)..where((x) => x.transactionId.equals(txnId))).get()) l.id: l};
+    final a = lines[lineId], c = lines[catLineId];
+    return a != null && c != null && a.deletedAt == null && c.deletedAt == null && a.amountMinor == diff && c.amountMinor == -diff &&
+        a.quantityMinor == quantity && c.categoryId == catId;
+  }
+
   Future<void> _putPrice(String jarId, String assetId, String date, double price, {required bool manual}) async {
     final id = deterministicId('price', '$assetId:$date');
     final now = nowMs();
     final existing = await (db.select(db.prices)..where((p) => p.id.equals(id))).getSingleOrNull();
     if (existing != null && existing.manual && !manual) return; // lo que pone el usuario manda
+    // Igual que el guardado: no se reescribe (cada reescritura se sincronizaría con todos los dispositivos).
+    if (existing != null && existing.deletedAt == null && existing.price == _num(price) && existing.manual == manual) return;
     await db.into(db.prices).insertOnConflictUpdate(PricesCompanion.insert(
           id: id, createdAt: existing?.createdAt ?? now, updatedAt: now, jarId: jarId, assetId: assetId, date: date,
           price: _num(price), manual: Value(manual),
@@ -363,11 +384,11 @@ class Investments {
     final now = nowMs();
     final cat = await (db.select(db.categories)..where((c) => c.jarId.equals(acc.jarId) & c.systemKey.equals('adjustment'))).getSingleOrNull();
     if (diff == 0 && carriedUnits == 0) {
-      // Nada que guardar: se borra si existía.
-      await (db.update(db.txns)..where((t) => t.id.equals(txnId))).write(TxnsCompanion(deletedAt: Value(now), updatedAt: Value(now)));
-      await (db.update(db.txnLines)..where((l) => l.transactionId.equals(txnId))).write(TxnLinesCompanion(deletedAt: Value(now), updatedAt: Value(now)));
+      // Nada que guardar: se borra si existía (y solo si no estaba ya borrada: no se reescribe para nada).
+      await _dropReval(txnId, now);
       return;
     }
+    if (await _revalUnchanged(txnId, lineId, catLineId, diff, carriedUnits == 0 ? null : carriedUnits, cat?.id)) return;
     await db.transaction(() async {
       await db.into(db.txns).insertOnConflictUpdate(TxnsCompanion.insert(
             id: txnId, createdAt: now, updatedAt: now, jarId: acc.jarId, date: date, kind: 'revaluation', deletedAt: const Value(null),
@@ -757,11 +778,11 @@ class Investments {
     final diff = value - balance;
     final now = nowMs();
     if (diff == 0) {
-      await (db.update(db.txns)..where((t) => t.id.equals(txnId))).write(TxnsCompanion(deletedAt: Value(now), updatedAt: Value(now)));
-      await (db.update(db.txnLines)..where((l) => l.transactionId.equals(txnId))).write(TxnLinesCompanion(deletedAt: Value(now), updatedAt: Value(now)));
+      await _dropReval(txnId, now);
       return;
     }
     final cat = await (db.select(db.categories)..where((c) => c.jarId.equals(acc.jarId) & c.systemKey.equals('adjustment'))).getSingleOrNull();
+    if (await _revalUnchanged(txnId, deterministicId('mreval-line', txnId), deterministicId('mreval-cat', txnId), diff, null, cat?.id)) return;
     await db.transaction(() async {
       await db.into(db.txns).insertOnConflictUpdate(TxnsCompanion.insert(
           id: txnId, createdAt: now, updatedAt: now, jarId: acc.jarId, date: date, kind: 'revaluation', deletedAt: const Value(null)));

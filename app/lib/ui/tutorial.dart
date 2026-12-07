@@ -516,6 +516,7 @@ List<Guide> guides(BuildContext context) {
       TutStep(title: t.gEntry3T, body: t.gEntry3, art: art(Icons.category_rounded, [('food', 0), ('cart', 0), ('restaurant', 0), ('coffee', 0)])),
       TutStep(title: t.gEntry4T, body: t.gEntry4, art: art(Icons.receipt_long_rounded, [('calendar', 1), ('notes', 2), ('camera', 4), ('label', 5)])),
       TutStep(title: t.gEntry5T, body: t.gEntry5, art: art(Icons.call_split_rounded, [('food', 0), ('home', 3)])),
+      TutStep(title: t.gEntry7T, body: t.gEntry7, art: art(Icons.edit_note_rounded, [('notes', 2), ('undo', 5)])),
       TutStep(
         title: t.gEntry6T,
         body: t.gEntry6,

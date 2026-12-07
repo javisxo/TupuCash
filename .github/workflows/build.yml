@@ -49,6 +49,11 @@ jobs:
       - name: Tests
         run: flutter test
 
+      - name: Tests del núcleo compartido y del servidor
+        run: |
+          (cd ../packages/core && dart pub get && dart analyze && dart test)
+          (cd ../server && dart pub get && dart analyze && dart test)
+
       - name: APK de comprobación
         run: flutter build apk --release
 

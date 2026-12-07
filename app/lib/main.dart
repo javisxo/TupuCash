@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter/foundation.dart' show kReleaseMode, debugPrint;
@@ -7,9 +8,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:workmanager/workmanager.dart';
 
+import 'core/debug_log.dart';
 import 'core/money.dart';
 import 'data/db.dart';
+import 'data/debts.dart';
+import 'data/updates.dart' show appVersion;
 import 'data/investments.dart';
 import 'data/loans.dart';
 import 'data/price_source.dart';
@@ -17,6 +22,7 @@ import 'data/repository.dart';
 import 'data/txn_extras.dart';
 import 'state/notifications.dart';
 import 'state/providers.dart';
+import 'sync/background.dart';
 import 'ui/lock.dart';
 import 'ui/guide.dart';
 import 'ui/shell.dart';
@@ -28,12 +34,29 @@ Future<R?> _safe<R>(String what, Future<R> Function() f) async {
     return await f();
   } catch (e, st) {
     debugPrint('TupuCash: falló «$what» al arrancar: $e\n$st');
+    DebugLog.error('inicio', e, st, what);
     return null;
   }
 }
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Registro de depuración anónimo (Sincronizar → Exportar registro): errores de pantalla y de fondo, sin su texto.
+  try {
+    await DebugLog.init(await getApplicationSupportDirectory());
+  } catch (_) {}
+  DebugLog.add('app', 'inicio $appVersion · ${Platform.operatingSystem} ${Platform.operatingSystemVersion}');
+  final flutterOnError = FlutterError.onError;
+  FlutterError.onError = (details) {
+    DebugLog.error('pantalla', details.exception, details.stack);
+    flutterOnError?.call(details);
+  };
+  PlatformDispatcher.instance.onError = (error, stack) {
+    // «sin capturar»: un fallo de la app no atendido (no la sincronización en segundo plano, que es «fondo»).
+    DebugLog.error('sin capturar', error, stack);
+    debugPrint('TupuCash: error no capturado: $error\n$stack');
+    return true;
+  };
   // Si una pantalla falla al dibujarse, en vez del recuadro gris un aviso discreto (el resto de la app sigue).
   if (kReleaseMode) {
     ErrorWidget.builder = (details) => Material(
@@ -46,6 +69,8 @@ Future<void> main() async {
           ),
         );
   }
+  // Sincronizar con la app cerrada (si se activa en Sincronizar): WorkManager de Android.
+  if (Platform.isAndroid) await _safe('segundo plano', () => Workmanager().initialize(syncCallbackDispatcher));
   await initializeDateFormatting();
   SystemChrome.setSystemUIOverlayStyle(SystemUiOverlayStyle(
     statusBarColor: Colors.transparent,
@@ -87,6 +112,7 @@ Future<void> main() async {
   }
   await _safe('programados', () => repo.recurring.runAll()); // programados e intereses pendientes
   await _safe('préstamos', () => LoansRepo(repo).sync()); // cuotas de préstamos
+  await _safe('nombres de deudas', () => Debts(repo).migrateLegacyNames(lang)); // de la 0.9.2: una deuda por concepto
   await _safe('avisos', () => Notifications.init(repo));
   // Papelera: lo que lleva más de 30 días se borra para siempre.
   try {
@@ -189,9 +215,10 @@ class _TupuCashAppState extends ConsumerState<TupuCashApp> with WidgetsBindingOb
       supportedLocales: const [Locale('es'), Locale('en')],
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
       navigatorKey: appNavigatorKey = _navKey,
-      // La guía va por encima de todas las pantallas (resalta lo que toca y deja tocarlo).
-      builder: (context, child) => Stack(children: [child!, const Positioned.fill(child: GuideOverlay())]),
-      home: const LockGate(child: Shell()),
+      // La guía va por encima de todas las pantallas (resalta lo que toca y deja tocarlo). El bloqueo, por encima de
+      // todo: si estuviera solo en `home`, las pantallas abiertas encima de Inicio quedarían a la vista.
+      builder: (context, child) => LockGate(child: Stack(children: [child!, const Positioned.fill(child: GuideOverlay())])),
+      home: const Shell(),
     );
   }
 }

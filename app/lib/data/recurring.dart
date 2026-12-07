@@ -267,10 +267,12 @@ class Recurring {
     }
     final c = cats.where((c) => c.name.toLowerCase().contains('interes') || c.name.toLowerCase().contains('interest')).firstOrNull;
     if (c != null) return c.id;
-    final id = newId();
+    // ID fijo por hucha: si dos dispositivos sincronizados la crean a la vez, es la misma categoría.
+    final id = deterministicId('interest-category', jarId);
     final now = nowMs();
-    await db.into(db.categories).insert(CategoriesCompanion.insert(
-        id: id, createdAt: now, updatedAt: now, jarId: jarId, kind: 'income', name: 'Intereses', icon: const Value('savings')));
+    await db.into(db.categories).insert(
+        CategoriesCompanion.insert(id: id, createdAt: now, updatedAt: now, jarId: jarId, kind: 'income', name: 'Intereses', icon: const Value('savings')),
+        mode: InsertMode.insertOrReplace);
     return id;
   }
 }

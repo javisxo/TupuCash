@@ -1,0 +1,29 @@
+# Servidor de TupuCash con Docker Compose.
+#   docker compose -f server/deploy/docker-compose.yml up -d     (desde la raíz del repositorio)
+# Los datos (base, certificado y copias) quedan en ./data junto a este fichero.
+services:
+  tupucash:
+    build:
+      context: ../..
+      dockerfile: server/deploy/Dockerfile
+    image: tupucash-server:0.9.4
+    restart: unless-stopped
+    ports:
+      - "8443:8443"
+    volumes:
+      - ./data:/data
+    environment:
+      # self-signed (certificado propio, por defecto) | files | off
+      TUPUCASH_TLS: self-signed
+      # Nombres o IPs con los que te conectarás (van en el certificado propio; la app comprueba la huella igualmente).
+      TUPUCASH_TLS_NAMES: localhost
+      # Con «files», monta tus PEM y pon sus rutas:
+      # TUPUCASH_TLS_CERT: /data/fullchain.pem
+      # TUPUCASH_TLS_KEY: /data/privkey.pem
+      TUPUCASH_REGISTRATION: "false"
+      TUPUCASH_BACKUP_KEEP: "14"
+      # Registro: off | info | debug (sin datos ni nombres; se ve con «docker compose logs»)
+      TUPUCASH_LOG: info
+      # Administrador inicial (solo si aún no hay usuarios). Si no lo pones, se crea desde la app al conectarte.
+      # TUPUCASH_ADMIN_USER: admin
+      # TUPUCASH_ADMIN_PASSWORD: cambia-esto

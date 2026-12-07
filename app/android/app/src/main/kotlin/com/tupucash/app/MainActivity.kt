@@ -62,6 +62,11 @@ class MainActivity : FlutterFragmentActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "tupucash/update").setMethodCallHandler { call, result ->
             when (call.method) {
                 "abis" -> result.success(Build.SUPPORTED_ABIS.toList())
+                // Nombre del dispositivo para la lista de dispositivos del servidor de sincronización.
+                "model" -> result.success(
+                    if (Build.MODEL.startsWith(Build.MANUFACTURER, ignoreCase = true)) Build.MODEL
+                    else "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}"
+                )
                 "open" -> {
                     try {
                         startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(call.argument<String>("url"))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))

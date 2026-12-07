@@ -1,0 +1,7 @@
+*
+!packages/core
+!server
+server/build
+server/.dart_tool
+packages/core/.dart_tool
+**/*.sqlite

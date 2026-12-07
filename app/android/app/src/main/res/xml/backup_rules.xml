@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copia de seguridad del sistema (Android 11 y anteriores): todo salvo la sesión con el servidor de sincronización. -->
+<full-backup-content>
+    <exclude domain="file" path="sync_session.json" />
+</full-backup-content>

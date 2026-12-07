@@ -14,6 +14,7 @@ import 'package:tupucash/ui/account_page.dart' show AccountPage;
 import 'package:tupucash/ui/balance.dart' show BalancePage;
 import 'package:tupucash/ui/charts.dart' show BalanceBars;
 import 'package:tupucash/ui/jar_picker.dart' show JarChip;
+import 'package:tupucash/ui/guide.dart' show appNavigatorKey;
 import 'package:tupucash/ui/lock.dart' show AppLock, PinPad;
 import 'package:tupucash/ui/theme.dart' show AccentTheme;
 
@@ -146,9 +147,10 @@ void main() {
     await tester.drag(find.text('Repsol').first, const Offset(500, 0));
     await settle(tester);
     expect(find.text('42,50 €'), findsOneWidget, reason: 'importe precargado');
-    await tester.tap(find.byTooltip('Cerrar'));
+    await tester.binding.handlePopRoute(); // atrás de Android (ya no hay botón de cerrar)
     await settle(tester);
     expect((await txns(tester)).length, 1);
+    expect(find.text('Borrador guardado'), findsNothing, reason: 'duplicar y salir sin tocar nada no deja borrador');
 
     // Duplicar, cambiar el importe y guardar.
     await tester.drag(find.text('Repsol').first, const Offset(500, 0));
@@ -645,7 +647,7 @@ void main() {
     await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 300)));
     await settle(tester);
     expect(find.text('Juan'), findsOneWidget);
-    expect(find.text('Te debe 200,00 €'), findsOneWidget);
+    expect(find.textContaining('Te debe 200,00 € · 1 deuda'), findsOneWidget);
     await tester.tap(find.text('Juan'));
     await settle(tester);
     await tester.tap(find.text('Me devuelve'));
@@ -658,7 +660,8 @@ void main() {
     expect(find.text('Te debe 150,00 €'), findsWidgets);
     final accs = (await tester.runAsync(() => repo.watchAccounts(jarId).first))!;
     expect(accs.fold<int>(0, (a, b) => a + b.balanceMinor), 0, reason: 'prestar no cambia el patrimonio');
-    expect(accs.firstWhere((b) => b.account.name == 'Efectivo').balanceMinor, -15000, reason: 'sale de la primera cuenta');
+    expect(accs.firstWhere((b) => b.account.name == 'Banco').balanceMinor, -15000,
+        reason: 'sale de la cuenta predeterminada (la primera cuenta corriente que no es efectivo) y vuelve a ella');
     // En Saldo, la cuenta de la deuda no sale entre las cuentas: va en su bloque.
     await tester.tap(find.byType(BackButton));
     await settle(tester);
@@ -795,6 +798,53 @@ void main() {
     expect(find.text('No hay movimientos hoy'), findsOneWidget);
   });
 
+  /// Deja terminar lo que esté leyendo o escribiendo en la base de datos.
+  Future<void> waitDb(WidgetTester tester) async {
+    for (var i = 0; i < 3; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 60)));
+      await tester.pump();
+    }
+  }
+
+  Future<void> typePin(WidgetTester tester, String pin) async {
+    for (final k in pin.split('')) {
+      await tester.tap(find.descendant(of: find.byType(PinPad), matching: find.text(k)), warnIfMissed: false);
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 30)));
+      await tester.pump();
+    }
+    await waitDb(tester); // con el PIN completo se comprueba
+  }
+
+  testWidgets('bloqueo: tapa también las pantallas abiertas encima de Inicio (p. ej. el apunte rápido del widget)', (tester) async {
+    await pumpApp(tester, lock: true, setup: () => AppLock.setPin(repo, '2580'));
+    await waitDb(tester);
+    appNavigatorKey.currentState!.push(MaterialPageRoute<void>(builder: (_) => const Scaffold(body: Center(child: Text('Pantalla encima')))));
+    await settle(tester);
+    expect(find.text('Escribe tu PIN').hitTestable(), findsOneWidget, reason: 'el bloqueo sigue delante');
+    expect(find.text('Pantalla encima').hitTestable(), findsNothing, reason: 'lo de debajo ni se ve ni se toca');
+
+    await typePin(tester, '2580');
+    await settle(tester);
+    expect(find.text('Escribe tu PIN'), findsNothing);
+    expect(find.text('Pantalla encima').hitTestable(), findsOneWidget);
+  });
+
+  testWidgets('bloqueo: tras 5 PIN incorrectos hay que esperar y el teclado no responde', (tester) async {
+    await pumpApp(tester, lock: true, setup: () => AppLock.setPin(repo, '2580'));
+    await waitDb(tester);
+    for (var i = 0; i < 4; i++) {
+      await typePin(tester, '1111');
+    }
+    expect(find.text('PIN incorrecto'), findsOneWidget);
+    expect(find.textContaining('Demasiados intentos'), findsNothing, reason: '4 fallos: aún sin espera');
+    await typePin(tester, '1111');
+    expect(find.textContaining('Demasiados intentos'), findsOneWidget);
+
+    await typePin(tester, '2580');
+    expect(find.text('Escribe tu PIN'), findsOneWidget, reason: 'durante la espera ni el PIN bueno abre');
+    expect(find.textContaining('Demasiados intentos'), findsOneWidget);
+  });
+
   testWidgets('editar un movimiento al tocarlo (mismo movimiento, otro importe y nota)', (tester) async {
     await pumpApp(tester);
     await addExpense(tester, 'Supermercado', 1234, note: 'Compra');
@@ -868,17 +918,21 @@ void main() {
     await tester.tap(find.textContaining('Transferir'));
     await settle(tester);
     final accounts = (await tester.runAsync(() => repo.watchAccounts(jarId).first))!;
-    expect(accounts.map((a) => a.balanceMinor).toList(), [-5000, 5000]);
+    // Desde la predeterminada (Banco) a la otra (Efectivo).
+    expect({for (final a in accounts) a.account.name: a.balanceMinor}, {'Efectivo': 5000, 'Banco': -5000});
   });
 
   testWidgets('Más: cambiar acento e idioma', (tester) async {
     await pumpApp(tester);
     await openSettings(tester);
-    await tester.scrollUntilVisible(find.text('English'), 200, scrollable: find.byType(Scrollable).last);
+    await tester.scrollUntilVisible(find.bySemanticsLabel('Blanco'), 200, scrollable: find.byType(Scrollable).last);
+    await tester.ensureVisible(find.bySemanticsLabel('Blanco'));
+    await settle(tester);
     await tester.tap(find.bySemanticsLabel('Blanco'));
     await settle(tester);
     expect((await tester.runAsync(repo.readPrefs))!['accent'], 'white');
 
+    await tester.scrollUntilVisible(find.text('English'), 200, scrollable: find.byType(Scrollable).last);
     await tester.tap(find.text('English'));
     await settle(tester);
     expect(find.text('Settings'), findsWidgets);

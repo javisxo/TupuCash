@@ -30,7 +30,7 @@ void main() {
       jarId = await repo.ensureDefaultJar('es');
       cash = await (db.select(db.accounts)..where((a) => a.name.equals('Efectivo'))).getSingle();
       bank = await (db.select(db.accounts)..where((a) => a.name.equals('Banco'))).getSingle();
-      await repo.setPref('lastAccount:$jarId', cash.id);
+      await repo.setPref('defaultAccount:$jarId', cash.id); // predeterminada de la hucha: Efectivo
       final food = await (db.select(db.categories)..where((c) => c.name.equals('Comida') & c.parentId.isNull())).getSingle();
       await repo.setCategoryAccount(food.id, bank.id);
     });
@@ -54,7 +54,7 @@ void main() {
     return l.accountId;
   }
 
-  testWidgets('la subcategoría hereda la cuenta de su categoría; otra categoría vuelve a la última usada', (tester) async {
+  testWidgets('la subcategoría hereda la cuenta de su categoría; otra categoría vuelve a la predeterminada de la hucha', (tester) async {
     await pumpApp(tester);
     await tester.tap(find.byTooltip('Apuntar movimiento'));
     await settle(tester);
@@ -128,7 +128,7 @@ void main() {
     await tester.tap(find.byIcon(Icons.edit_rounded).at(1)); // Transporte
     await settle(tester);
     expect(find.text('Cuenta por defecto'), findsOneWidget);
-    expect(find.text('Ninguna: la última que usaste'), findsOneWidget);
+    expect(find.text('Ninguna: la predeterminada de la hucha'), findsOneWidget);
     await tester.tap(find.text('Cuenta por defecto'));
     await settle(tester);
     await tester.tap(find.text('Banco').last);

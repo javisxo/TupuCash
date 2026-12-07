@@ -1,0 +1,11 @@
+name: tupucash_core
+description: Código compartido entre la app y el servidor de TupuCash (relojes HLC, fusión y protocolo de sincronización).
+version: 0.9.4
+publish_to: none
+
+environment:
+  sdk: ^3.8.0
+
+dev_dependencies:
+  test: ^1.25.0
+  lints: ^6.0.0

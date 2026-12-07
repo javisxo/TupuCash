@@ -112,20 +112,20 @@ class LoansRepo {
                 id: capId, createdAt: now0, updatedAt: now0, jarId: l.jarId, date: d, kind: 'transfer', status: Value(status),
                 note: Value('${acc.name} · ${c.n}/${l.months}')));
             await db.into(db.txnLines).insert(TxnLinesCompanion.insert(
-                id: newId(), createdAt: now0, updatedAt: now0, jarId: l.jarId, transactionId: capId, accountId: Value(from.id),
+                id: deterministicId(capId, 'l0'), createdAt: now0, updatedAt: now0, jarId: l.jarId, transactionId: capId, accountId: Value(from.id),
                 amountMinor: -c.principal, currency: Value(from.currency), baseMinor: -c.principal));
             await db.into(db.txnLines).insert(TxnLinesCompanion.insert(
-                id: newId(), createdAt: now0, updatedAt: now0, jarId: l.jarId, transactionId: capId, accountId: Value(acc.id),
+                id: deterministicId(capId, 'l1'), createdAt: now0, updatedAt: now0, jarId: l.jarId, transactionId: capId, accountId: Value(acc.id),
                 amountMinor: c.principal, currency: Value(acc.currency), baseMinor: c.principal, sort: const Value(1)));
             if (c.interest > 0) {
               await db.into(db.txns).insert(TxnsCompanion.insert(
                   id: intId, createdAt: now0, updatedAt: now0, jarId: l.jarId, date: d, kind: 'expense', status: Value(status),
                   note: Value('${acc.name} · ${c.n}/${l.months}')));
               await db.into(db.txnLines).insert(TxnLinesCompanion.insert(
-                  id: newId(), createdAt: now0, updatedAt: now0, jarId: l.jarId, transactionId: intId, accountId: Value(from.id),
+                  id: deterministicId(intId, 'l0'), createdAt: now0, updatedAt: now0, jarId: l.jarId, transactionId: intId, accountId: Value(from.id),
                   amountMinor: -c.interest, currency: Value(from.currency), baseMinor: -c.interest));
               await db.into(db.txnLines).insert(TxnLinesCompanion.insert(
-                  id: newId(), createdAt: now0, updatedAt: now0, jarId: l.jarId, transactionId: intId, categoryId: Value(l.interestCategoryId),
+                  id: deterministicId(intId, 'l1'), createdAt: now0, updatedAt: now0, jarId: l.jarId, transactionId: intId, categoryId: Value(l.interestCategoryId),
                   amountMinor: c.interest, currency: Value(from.currency), baseMinor: c.interest, sort: const Value(1)));
             }
           });

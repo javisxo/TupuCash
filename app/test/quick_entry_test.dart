@@ -1,0 +1,254 @@
+import 'package:drift/drift.dart' hide isNull, isNotNull;
+import 'package:drift/native.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:tupucash/data/db.dart';
+import 'package:tupucash/data/debts.dart';
+import 'package:tupucash/data/repository.dart';
+import 'package:tupucash/main.dart';
+import 'package:tupucash/state/providers.dart';
+import 'package:tupucash/ui/quick_entry.dart';
+
+/// Entrada rápida: modo Deuda, deslizar para cambiar de tipo, minimizar como borrador y sus ajustes.
+void main() {
+  setUpAll(() async {
+    await (FontLoader('PlusJakartaSans')..addFont(rootBundle.load('assets/fonts/PlusJakartaSans.ttf'))).load();
+  });
+
+  late AppDatabase db;
+  late Repository repo;
+  late String jarId;
+
+  Future<void> settle(WidgetTester tester) =>
+      tester.pumpAndSettle(const Duration(milliseconds: 100), EnginePhase.sendSemanticsUpdate, const Duration(seconds: 20));
+
+  Future<void> start(WidgetTester tester, {bool fresh = true}) async {
+    if (fresh) {
+      await tester.runAsync(() async {
+        db = AppDatabase(DatabaseConnection(NativeDatabase.memory(), closeStreamsSynchronously: true));
+        repo = Repository(db);
+        jarId = await repo.ensureDefaultJar('es');
+        await repo.setPref('tutorialDone', '1');
+      });
+    }
+    tester.view.physicalSize = const Size(1080, 2340);
+    tester.view.devicePixelRatio = 2.75;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(ProviderScope(
+      key: UniqueKey(),
+      overrides: [
+        repositoryProvider.overrideWithValue(repo),
+        initialSettingsProvider.overrideWithValue(AppSettings(accent: 'green', theme: 'dark', locale: 'es', jarId: jarId)),
+      ],
+      child: const TupuCashApp(),
+    ));
+    await settle(tester);
+  }
+
+  Future<void> tap(WidgetTester tester, Finder f) async {
+    await tester.tap(f.last);
+    await settle(tester);
+  }
+
+  Future<void> type(WidgetTester tester, String digits) async {
+    for (final k in digits.split('')) {
+      await tester.tap(find.text(k).last);
+      await tester.pump();
+    }
+    await settle(tester);
+  }
+
+  Future<void> back(WidgetTester tester) async {
+    await tester.binding.handlePopRoute();
+    await settle(tester);
+  }
+
+  Future<List<AccountBalance>> debtAccounts(WidgetTester tester) async {
+    final all = await tester.runAsync(() => repo.watchAccounts(jarId).first);
+    return all!.where((b) => Debts.isDebt(b.account)).toList();
+  }
+
+  testWidgets('deuda desde la entrada rápida: persona nueva, le presto, y luego me devuelve parte', (tester) async {
+    await start(tester);
+    await tap(tester, find.byTooltip('Apuntar movimiento'));
+    await tap(tester, find.text('Deuda'));
+    await tester.enterText(find.byKey(const ValueKey('person-search')), 'Juan');
+    await settle(tester);
+    await tap(tester, find.text('+ Nueva: «Juan»'));
+    // Sin deudas aún: devolver no está disponible.
+    expect(find.text('No te debe nada'), findsOneWidget);
+    expect(find.text('No le debes nada'), findsOneWidget);
+    await tap(tester, find.text('Le presto'));
+    await type(tester, '20');
+    await tap(tester, find.text('Concepto'));
+    await tester.enterText(find.byType(TextField).last, 'Cena');
+    await settle(tester);
+    await tap(tester, find.textContaining('Le presto ·'));
+
+    var debts = await debtAccounts(tester);
+    expect(debts.length, 1);
+    expect(debts.single.account.name, 'Cena');
+    expect(debts.single.balanceMinor, 2000);
+    await tester.pump(const Duration(seconds: 6)); // que se vaya el aviso de «Guardado» (taparía el botón)
+
+    // Otra vez: Juan sale en la lista con lo que debe; «Me devuelve» 5 € de esa deuda.
+    await tap(tester, find.byTooltip('Apuntar movimiento'));
+    await tap(tester, find.text('Deuda'));
+    expect(find.text('Te debe 20,00 €'), findsOneWidget);
+    await tap(tester, find.text('Juan'));
+    await tap(tester, find.text('Me devuelve'));
+    expect(find.text('Pendiente: 20,00 €'), findsOneWidget);
+    await type(tester, '5');
+    await tap(tester, find.textContaining('Me devuelve ·'));
+    debts = await debtAccounts(tester);
+    expect(debts.single.balanceMinor, 1500);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.runAsync(() => db.close());
+  });
+
+  testWidgets('deslizar a los lados cambia de tipo; hacia abajo minimiza y queda el borrador, también al reiniciar',
+      (tester) async {
+    await start(tester);
+    await tap(tester, find.byTooltip('Apuntar movimiento'));
+    expect(find.text('Comida'), findsWidgets);
+    await tester.fling(find.text('Comida').last, const Offset(-300, 0), 1200);
+    await settle(tester);
+    expect(find.text('Salario'), findsWidgets, reason: 'de Gasto a Ingreso');
+    await tester.fling(find.text('Salario').last, const Offset(300, 0), 1200);
+    await settle(tester);
+    expect(find.text('Comida'), findsWidgets, reason: 'y de vuelta a Gasto');
+
+    // Categoría e importe, y minimizar arrastrando la cabecera hacia abajo.
+    await tap(tester, find.text('Comida'));
+    await tap(tester, find.text('Supermercado'));
+    await type(tester, '125');
+    await tester.drag(find.text('Gasto').last, const Offset(0, 400));
+    await settle(tester);
+    expect(find.text('Gasto · Supermercado · 125,00 €'), findsOneWidget);
+
+    // Reiniciar la app: el borrador sigue.
+    await start(tester, fresh: false);
+    expect(find.text('Borrador guardado'), findsOneWidget);
+    await tap(tester, find.text('Borrador guardado'));
+    expect(find.text('125,00 €'), findsOneWidget);
+    await tap(tester, find.textContaining('Guardar gasto ·'));
+    expect(find.text('Borrador guardado'), findsNothing, reason: 'al apuntarlo, el borrador se quita');
+    final saved = await tester.runAsync(() => (db.select(db.txns)..where((t) => t.deletedAt.isNull())).get());
+    expect(saved!.length, 1);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.runAsync(() => db.close());
+  });
+
+  testWidgets('«+» con borrador pregunta; sin borradores ni gesto en Ajustes, atrás descarta y deslizar no cambia',
+      (tester) async {
+    await start(tester);
+    await tap(tester, find.byTooltip('Apuntar movimiento'));
+    await tap(tester, find.text('Comida'));
+    await tap(tester, find.text('Supermercado'));
+    await type(tester, '7');
+    await back(tester); // vuelve a subcategorías
+    await back(tester); // a categorías
+    await back(tester); // sale: borrador
+    expect(find.text('Borrador guardado'), findsOneWidget);
+    await tap(tester, find.byTooltip('Apuntar movimiento'));
+    expect(find.text('Tienes un borrador sin guardar'), findsOneWidget);
+    await tap(tester, find.text('Seguir con el borrador'));
+    expect(find.text('7,00 €'), findsOneWidget);
+    await back(tester); // el borrador se abre en el importe: atrás sale (y lo vuelve a dejar guardado)
+    expect(find.text('Borrador guardado'), findsOneWidget);
+
+    // Ajustes: sin borrador y sin gesto.
+    final c = ProviderScope.containerOf(tester.element(find.byType(Scaffold).first));
+    await tester.runAsync(() async {
+      await c.read(quickEntryOptionsProvider.notifier).setDrafts(false);
+      await c.read(quickEntryOptionsProvider.notifier).setSwipe(false);
+    });
+    await settle(tester);
+    expect(find.text('Borrador guardado'), findsNothing, reason: 'desactivarlo quita el que había');
+    await tap(tester, find.byTooltip('Apuntar movimiento'));
+    await tester.fling(find.text('Comida').last, const Offset(-300, 0), 1200);
+    await settle(tester);
+    expect(find.text('Salario'), findsNothing, reason: 'sin gesto, deslizar no cambia de tipo');
+    await tap(tester, find.text('Comida'));
+    await tap(tester, find.text('Supermercado'));
+    await type(tester, '9');
+    await back(tester);
+    await back(tester);
+    await back(tester);
+    expect(find.text('Borrador guardado'), findsNothing);
+    final prefs = await tester.runAsync(() => repo.readPrefs());
+    expect(prefs!['qeDrafts'], '0');
+    expect(prefs['qeSwipe'], '0');
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.runAsync(() => db.close());
+  });
+
+  testWidgets('cuenta predeterminada al apuntar; al devolver una deuda, la cuenta de la que salió', (tester) async {
+    await tester.runAsync(() async {
+      db = AppDatabase(DatabaseConnection(NativeDatabase.memory(), closeStreamsSynchronously: true));
+      repo = Repository(db);
+      jarId = await repo.ensureDefaultJar('es');
+      await repo.setPref('tutorialDone', '1');
+      final bank = await (db.select(db.accounts)..where((a) => a.name.equals('Banco'))).getSingle();
+      final cash = await (db.select(db.accounts)..where((a) => a.name.equals('Efectivo'))).getSingle();
+      final debts = Debts(repo);
+      final miki = await debts.contactNamed(jarId, 'Miki');
+      await debts.lend(jarId: jarId, contactId: miki, accountId: bank.id, amountMinor: 2294, date: '2026-12-07', locale: 'es', concept: 'Café');
+      await repo.setPref('defaultAccount:$jarId', cash.id);
+    });
+    await start(tester, fresh: false);
+
+    // Un gasto nuevo: la predeterminada (Efectivo), no la última usada (Banco).
+    await tap(tester, find.byTooltip('Apuntar movimiento'));
+    await tap(tester, find.text('Comida'));
+    await tap(tester, find.text('Supermercado'));
+    expect(find.text('Efectivo'), findsOneWidget);
+    await back(tester);
+    await back(tester);
+    await back(tester);
+    await tap(tester, find.byTooltip('Descartar borrador'));
+
+    // Me devuelve: la cuenta de la que salió la deuda (Banco).
+    await tap(tester, find.byTooltip('Apuntar movimiento'));
+    await tap(tester, find.text('Deuda'));
+    await tap(tester, find.text('Miki'));
+    await tap(tester, find.text('Me devuelve'));
+    expect(find.text('Banco'), findsOneWidget);
+    expect(find.text('Llega a'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.runAsync(() => db.close());
+  });
+
+  test('el borrador se guarda y se lee igual (JSON)', () {
+    final d = EntryDraft(
+      kind: EntryKind.debt,
+      accountId: 'a1',
+      exprText: '12+3',
+      note: 'Cena',
+      date: DateTime(2026, 3, 4),
+      split: const [('c1', 100), ('c2', 50)],
+      jarId: 'j',
+      payee: 'Bar',
+      tagIds: const ['t1'],
+      contactId: 'p',
+      personName: 'Juan',
+      debtAction: DebtAction.lend,
+      dueDate: DateTime(2026, 5, 1),
+    );
+    final r = EntryDraft.fromJson(d.toJson())!;
+    expect(r.kind, EntryKind.debt);
+    expect(r.exprText, '12+3');
+    expect(r.split, d.split);
+    expect(r.date, DateTime(2026, 3, 4));
+    expect(r.dueDate, DateTime(2026, 5, 1));
+    expect(r.tagIds, ['t1']);
+    expect((r.payee, r.contactId, r.personName, r.debtAction), ('Bar', 'p', 'Juan', DebtAction.lend));
+    expect(EntryDraft.fromJson({'kind': 'nada'}), isNull);
+  });
+}

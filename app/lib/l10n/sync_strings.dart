@@ -1,0 +1,179 @@
+import '../sync/sync_api.dart';
+import 'strings.dart';
+
+/// Textos de la sincronización con un servidor propio.
+extension SyncStrings on S {
+  String _t(String es, String en) => lang == 'en' ? en : es;
+
+  String get sync => _t('Sincronizar', 'Sync');
+  String get syncSection => _t('Sincronización', 'Sync');
+  String get syncOff => _t('Solo en este dispositivo', 'On this device only');
+  String syncOn(String host) => _t('Conectado a $host', 'Connected to $host');
+  String get syncIntro => _t(
+      'Conecta la app a tu propio servidor de TupuCash para tener tus huchas en varios dispositivos. '
+          'Tus datos van a tu servidor y a ningún otro sitio.',
+      'Connect the app to your own TupuCash server to have your jars on several devices. '
+          'Your data goes to your server and nowhere else.');
+  String get syncHowTo => _t('Cómo montar el servidor: «server/README.md» en el código de TupuCash.',
+      'How to run the server: "server/README.md" in the TupuCash source code.');
+  String get syncAddress => _t('Dirección del servidor', 'Server address');
+  String get syncAddressHint => _t('192.168.1.10:8443 o tupu.midominio.es', '192.168.1.10:8443 or tupu.mydomain.com');
+  String get syncContinue => _t('Continuar', 'Continue');
+  String get syncCertTitle => _t('Certificado propio del servidor', "Server's own certificate");
+  String get syncCertBody => _t(
+      'Tu servidor usa un certificado propio. Comprueba que esta huella es la misma que enseña el servidor al arrancar '
+          '(o con «tupucash-server fingerprint»). Si coincide, la app solo se conectará a ese servidor.',
+      'Your server uses its own certificate. Check that this fingerprint matches the one the server shows when it starts '
+          '(or with "tupucash-server fingerprint"). If it matches, the app will only connect to that server.');
+  String get syncCertOk => _t('Coincide', 'It matches');
+  String get syncCertNo => _t('No coincide', "Doesn't match");
+  String get syncHttpTitle => _t('Conexión sin cifrar', 'Unencrypted connection');
+  String get syncHttpBody => _t(
+      'Con «http://» tus datos y tu contraseña viajan sin cifrar. Úsalo solo dentro de tu casa o detrás de una VPN.',
+      'With "http://" your data and password travel unencrypted. Only use it at home or behind a VPN.');
+  String get syncHttpOk => _t('Seguir igualmente', 'Continue anyway');
+  String get syncSetupTitle => _t('Crea la cuenta de administrador', 'Create the admin account');
+  String get syncSetupBody => _t('Es un servidor nuevo: esta será la primera cuenta y podrá crear las de los demás.',
+      'This is a new server: this will be the first account and it can create the others.');
+  String get syncLoginTitle => _t('Inicia sesión', 'Sign in');
+  String get syncRegisterTitle => _t('Crear una cuenta', 'Create an account');
+  String get syncRegisterLink => _t('No tengo cuenta: crear una', "I don't have an account: create one");
+  String get syncLoginLink => _t('Ya tengo cuenta', 'I already have an account');
+  String get syncUser => _t('Usuario', 'Username');
+  String get syncPassword => _t('Contraseña', 'Password');
+  String get syncPassword2 => _t('Repite la contraseña', 'Repeat the password');
+  String get syncPasswordsDiffer => _t('Las contraseñas no coinciden', "Passwords don't match");
+  String get syncPasswordShort => _t('Al menos 8 caracteres', 'At least 8 characters');
+  String get syncEnter => _t('Entrar', 'Sign in');
+  String get syncCreate => _t('Crear y entrar', 'Create and sign in');
+  String get syncBothTitle => _t('Este dispositivo ya tiene datos', 'This device already has data');
+  String get syncBothBody => _t(
+      'En el servidor ya hay huchas tuyas. ¿Qué hacemos con las de este dispositivo?',
+      'Your account already has jars on the server. What should happen to the ones on this device?');
+  String get syncReplace => _t('Usar solo las del servidor', "Use only the server's");
+  String get syncReplaceSub => _t('Se quitan las de este dispositivo (antes se guarda una copia de seguridad).',
+      "This device's jars are removed (a backup is saved first).");
+  String get syncMerge => _t('Juntar', 'Merge');
+  String get syncMergeSub =>
+      _t('Las de este dispositivo se suben y conviven con las del servidor.', "This device's jars are uploaded alongside the server's.");
+  String get syncNow => _t('Sincronizar ahora', 'Sync now');
+  String get syncing => _t('Sincronizando…', 'Syncing…');
+  String syncProgress(String phase, int n) =>
+      phase == 'push' ? _t('Subiendo… $n', 'Uploading… $n') : _t('Descargando… $n', 'Downloading… $n');
+  String get syncNever => _t('Aún sin sincronizar', 'Not synced yet');
+  String syncAgo(Duration d) {
+    if (d.inMinutes < 1) return _t('Sincronizado hace un momento', 'Synced just now');
+    if (d.inHours < 1) return _t('Sincronizado hace ${d.inMinutes} min', 'Synced ${d.inMinutes} min ago');
+    if (d.inDays < 1) return _t('Sincronizado hace ${d.inHours} h', 'Synced ${d.inHours} h ago');
+    return _t('Sincronizado hace ${d.inDays} días', 'Synced ${d.inDays} days ago');
+  }
+
+  String get syncOfflineShort => _t('Sin conexión con el servidor', "Can't reach the server");
+  // Sin número: cuenta filas internas (un gasto son varias) y confundiría.
+  String syncPending(int n) => _t('cambios pendientes de subir', 'changes waiting to upload');
+  String syncUserLine(String u) => _t('Usuario: $u', 'User: $u');
+  String get syncFingerprint => _t('Huella del certificado', 'Certificate fingerprint');
+  String get syncDisconnect => _t('Desconectar este dispositivo', 'Disconnect this device');
+  String get syncDisconnectQ => _t('¿Desconectar del servidor?', 'Disconnect from the server?');
+  String get syncDisconnectBody => _t(
+      'Los datos se quedan en este dispositivo y en el servidor, pero dejarán de sincronizarse.',
+      'Your data stays on this device and on the server, but stops syncing.');
+  String get syncDisconnectOk => _t('Desconectar', 'Disconnect');
+  String get syncDone => _t('Listo: sincronizado.', 'Done: synced.');
+  String get syncWhat => _t(
+      'Se sincronizan tus huchas y los ajustes que viajan con tus datos (tema, idioma, avisos…). '
+          'El PIN y la huella son de cada dispositivo.',
+      'Your jars and the settings that travel with your data (theme, language, reminders…) are synced. '
+          'PIN and fingerprint stay on each device.');
+
+  String syncError(SyncError e) => switch (e.code) {
+        'offline' => _t('No se puede conectar con el servidor. Comprueba la dirección, la red y que esté encendido.',
+            "Can't reach the server. Check the address, the network and that it's running."),
+        'certificate' => _t('El certificado del servidor no es el que se confirmó. Si lo cambiaste a propósito, desconecta y vuelve a conectar.',
+            "The server's certificate isn't the one you confirmed. If you changed it on purpose, disconnect and connect again."),
+        'not_tupucash' => _t('Ahí no hay un servidor de TupuCash.', "There's no TupuCash server there."),
+        'bad_credentials' => _t('Usuario o contraseña incorrectos.', 'Wrong username or password.'),
+        'too_many_attempts' => _t('Demasiados intentos. Espera unos minutos.', 'Too many attempts. Wait a few minutes.'),
+        'unauthorized' => _t('La sesión se cerró en el servidor. Desconecta y vuelve a entrar.',
+            'The session was closed on the server. Disconnect and sign in again.'),
+        'protocol' => _t('La app y el servidor tienen versiones incompatibles: actualiza el que vaya por detrás.',
+            'The app and the server versions are incompatible: update the older one.'),
+        'clock_ahead' => _t('La hora de este dispositivo va adelantada: corrígela (Ajustes del sistema → Fecha y hora) y tus cambios se subirán.',
+            "This device's clock is ahead: fix it (system Settings → Date & time) and your changes will upload."),
+        'other_server' => _t('Esa dirección es de otro servidor (con otros datos), no del tuyo.',
+            "That address belongs to another server (with other data), not yours."),
+        'username_taken' => _t('Ese usuario ya existe.', 'That username is taken.'),
+        'bad_username' => _t('Usuario: de 2 a 64 letras, números o . _ @ -', 'Username: 2 to 64 letters, digits or . _ @ -'),
+        'weak_password' => _t('La contraseña necesita al menos 8 caracteres.', 'The password needs at least 8 characters.'),
+        'registration_closed' => _t('Este servidor no permite crear cuentas: pídesela a quien lo administra.',
+            "This server doesn't allow sign-ups: ask its admin for an account."),
+        'already_setup' => _t('El servidor ya tiene administrador: inicia sesión.', 'The server already has an admin: sign in.'),
+        _ => _t('Error de sincronización (${e.code}${e.message == null ? '' : ': ${e.message}'}).',
+            'Sync error (${e.code}${e.message == null ? '' : ': ${e.message}'}).'),
+      };
+  String get bgTitle => _t('Con la app cerrada', 'With the app closed');
+  String bgOption(String mode) => switch (mode) {
+        'pending' => _t('Subir lo pendiente cuando haya red', 'Upload pending changes when online'),
+        'every15' => _t('Sincronizar cada 15 min', 'Sync every 15 min'),
+        'every60' => _t('Sincronizar cada hora', 'Sync every hour'),
+        'every360' => _t('Sincronizar cada 6 horas', 'Sync every 6 hours'),
+        _ => _t('No sincronizar', "Don't sync"),
+      };
+  String get bgHint => _t(
+      'Con la app abierta sincroniza siempre: al abrirla, al volver, tras cada cambio y cada 5 min. Con la app cerrada, '
+          'Android decide el momento exacto (con el ahorro de batería puede retrasarlo) y gasta algo de batería y datos. '
+          'Si el servidor solo es accesible en casa, fuera no podrá y lo intentará más tarde, sin avisos.',
+      'With the app open it always syncs: on open, on return, after each change and every 5 min. With the app closed, '
+          'Android picks the exact time (battery saver may delay it) and it uses some battery and data. '
+          'If the server is only reachable at home, it will fail outside and retry later, silently.');
+  String get syncOptions => _t('Opciones de sincronización', 'Sync options');
+  String get syncOptionsSub => _t('Con la app cerrada, direcciones del servidor', 'With the app closed, server addresses');
+  String get addressesTitle => _t('Direcciones del servidor', 'Server addresses');
+  String get addressesHint => _t(
+      'Si llegas al mismo servidor de varias formas (en casa, por VPN, con un dominio…), añádelas. Se prueban por orden y se '
+          'usa la primera que responde; el orden es opcional.',
+      'If you reach the same server in several ways (at home, over VPN, with a domain…), add them. They are tried in order '
+          'and the first one that answers is used; the order is optional.');
+  String get addressPrimary => _t('principal', 'primary');
+  String get addressInUse => _t('en uso', 'in use');
+  String get addressAdd => _t('Añadir dirección', 'Add address');
+  String get addressUp => _t('Subir', 'Move up');
+  String get addressDown => _t('Bajar', 'Move down');
+  String get addressRemove => _t('Quitar', 'Remove');
+  String get addressDuplicate => _t('Esa dirección ya está.', 'That address is already there.');
+  String get addressNoFingerprint => _t('certificado de una autoridad', 'certificate from an authority');
+  String get addressHttp => _t('sin cifrar', 'unencrypted');
+  String get discard => _t('Descartar', 'Discard');
+  String get unsavedTitle => _t('¿Guardar los cambios?', 'Save changes?');
+  String get unsavedBody => _t('Has cambiado las opciones de sincronización y no las has guardado.',
+      "You changed the sync options and haven't saved them.");
+  String get optionsSaved => _t('Opciones guardadas.', 'Options saved.');
+  String get debugLogExport => _t('Registro de depuración', 'Debug log');
+  String get debugLogTitle => _t('Registro de depuración', 'Debug log');
+  String get debugLogRowSub => _t('Para enviarlo si algo falla: anónimo, sin tus datos', "To send it if something fails: anonymous, none of your data");
+  String get debugLogSave => _t('Guardar en el móvil', 'Save on the phone');
+  String get debugLogSaveSub => _t('Elige dónde (por ejemplo, Descargas)', 'Choose where (e.g. Downloads)');
+  String get debugLogShare => _t('Compartir', 'Share');
+  String get debugLogShareSub => _t('Por correo, mensajería…', 'By email, messaging…');
+  String get debugLogSaved => _t('Registro guardado.', 'Log saved.');
+  String get optionsSearch => _t('Buscar opciones', 'Search options');
+  String get optionsSearchHint => _t('Buscar: tema, PIN, copia, importar…', 'Search: theme, PIN, backup, import…');
+  String get optionsNotFound => _t('No hay ninguna opción con eso.', 'No option matches that.');
+  String get helpSection => _t('Ayuda', 'Help');
+  String get debugLogServer => _t('Enviar a mi servidor', 'Send to my server');
+  String get debugLogServerSub => _t('Lo recibe el servidor al que te conectas', 'Goes to the server you connect to');
+  String get debugLogSent => _t('Registro enviado al servidor.', 'Log sent to the server.');
+  String get debugLogNotSent => _t('No se ha podido enviar (¿servidor accesible y actualizado?).', 'Could not send it (is the server reachable and up to date?).');
+  String get debugLogGithub => _t('Informar en GitHub', 'Report on GitHub');
+  String get debugLogGithubSub => _t('Abre un aviso nuevo con las últimas líneas: revísalo antes de enviarlo',
+      'Opens a new issue with the last lines: check it before sending');
+  String get sendErrorsOpt => _t('Enviar errores al servidor', 'Send errors to the server');
+  String get sendErrorsOptSub => _t('Si estás conectado, el registro anónimo se envía solo cuando hay errores',
+      'When connected, the anonymous log is sent by itself when there are errors');
+  String get debugLogSub => _t(
+      'Si algo falla, envía este registro. Es anónimo: solo tiempos, cantidades de filas y códigos de error; '
+          'ni importes, ni notas, ni nombres, ni la dirección del servidor.',
+      "If something goes wrong, send this log. It's anonymous: only timings, row counts and error codes; "
+          'no amounts, notes, names or server address.');
+  String get syncBadAddress => _t('Esa dirección no es válida.', "That address isn't valid.");
+}

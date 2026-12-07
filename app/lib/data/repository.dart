@@ -145,7 +145,7 @@ class Repository {
         if (cols.contains('jar_id')) await db.customStatement('DELETE FROM "$name" WHERE jar_id = ?', [jarId]);
       }
       await db.customStatement('DELETE FROM jars WHERE id = ?', [jarId]);
-      await db.customStatement('DELETE FROM prefs WHERE key = ?', ['lastAccount:$jarId']);
+      await db.customStatement('DELETE FROM prefs WHERE key IN (?, ?)', ['lastAccount:$jarId', 'defaultAccount:$jarId']);
     });
     db.notifyUpdates({for (final t in db.allTables) TableUpdate.onTable(t)});
   }
@@ -679,37 +679,63 @@ class Repository {
     // Conciliado: se conserva por cuenta (si sigue siendo la misma).
     final oldAccountLines = await (db.select(db.txnLines)..where((l) => l.transactionId.equals(txnId) & l.deletedAt.isNull() & l.accountId.isNotNull())).get();
     final cleared = {for (final l in oldAccountLines) l.accountId!: l.cleared};
-    // Unidades (fondos, cripto): si la cuenta y el importe no cambian, se conservan tal cual (no se recalculan).
-    final units = {for (final l in oldAccountLines) if (l.quantityMinor != null) l.accountId!: l};
     await db.transaction(() async {
       await (db.update(db.txns)..where((t) => t.id.equals(txnId)))
           .write(TxnsCompanion(kind: Value(kind), date: Value(date), note: Value(note), updatedAt: Value(now)));
-      await (db.update(db.txnLines)..where((l) => l.transactionId.equals(txnId) & l.deletedAt.isNull()))
-          .write(TxnLinesCompanion(deletedAt: Value(now), updatedAt: Value(now)));
-      TxnLinesCompanion line(int sort, {String? account, String? category, required int amount, required String cur, required int base}) =>
-          TxnLinesCompanion.insert(
-            id: newId(), createdAt: now, updatedAt: now, jarId: old.jarId, transactionId: txnId,
-            accountId: Value(account), categoryId: Value(category), amountMinor: amount, currency: Value(cur), baseMinor: base, sort: Value(sort),
-            cleared: Value(account != null && (cleared[account] ?? false)),
-          );
+      // Las líneas que ya existen se editan en su sitio (mismo ID) y solo en lo que cambia; las que faltan llevan un
+      // ID determinista y las que sobran van a la papelera. Así, si dos dispositivos editan el mismo movimiento (uno
+      // la nota, otro el importe), al sincronizar se juntan campo a campo en vez de quedar líneas duplicadas.
+      final desired = <({String? account, String? category, int amount, String cur, int base})>[];
       if (kind == 'transfer') {
-        await db.into(db.txnLines).insert(line(0, account: accountId, amount: -amountMinor, cur: currency, base: -amountMinor));
-        await db.into(db.txnLines).insert(line(1, account: toAccountId, amount: toAmountMinor ?? amountMinor, cur: toCurrency ?? currency, base: amountMinor));
+        desired.add((account: accountId, category: null, amount: -amountMinor, cur: currency, base: -amountMinor));
+        desired.add((account: toAccountId, category: null, amount: toAmountMinor ?? amountMinor, cur: toCurrency ?? currency, base: amountMinor));
       } else {
         final sign = kind == 'expense' ? -1 : 1;
         final parts = split ?? [(categoryId!, amountMinor)];
         final total = parts.fold(0, (a, p) => a + p.$2);
-        await db.into(db.txnLines).insert(line(0, account: accountId, amount: sign * total, cur: currency, base: sign * total));
-        for (var i = 0; i < parts.length; i++) {
-          await db.into(db.txnLines).insert(line(i + 1, category: parts[i].$1, amount: -sign * parts[i].$2, cur: currency, base: -sign * parts[i].$2));
+        desired.add((account: accountId, category: null, amount: sign * total, cur: currency, base: sign * total));
+        for (final p in parts) {
+          desired.add((account: null, category: p.$1, amount: -sign * p.$2, cur: currency, base: -sign * p.$2));
         }
       }
-      for (final nl in await (db.select(db.txnLines)..where((l) => l.transactionId.equals(txnId) & l.deletedAt.isNull() & l.accountId.isNotNull())).get()) {
-        final o = units[nl.accountId];
-        if (o != null && o.amountMinor == nl.amountMinor) {
-          await (db.update(db.txnLines)..where((l) => l.id.equals(nl.id)))
-              .write(TxnLinesCompanion(quantityMinor: Value(o.quantityMinor), assetId: Value(o.assetId)));
+      final existing = await (db.select(db.txnLines)
+            ..where((l) => l.transactionId.equals(txnId) & l.deletedAt.isNull())
+            ..orderBy([(l) => OrderingTerm.asc(l.sort), (l) => OrderingTerm.asc(l.id)]))
+          .get();
+      final usedIds = {for (final l in existing) l.id};
+      for (var i = 0; i < desired.length; i++) {
+        final d = desired[i];
+        final clr = d.account != null && (cleared[d.account] ?? false);
+        if (i < existing.length) {
+          final e = existing[i];
+          final sameAccount = e.accountId == d.account;
+          // Unidades (fondos, cripto): si la cuenta y el importe no cambian, se conservan tal cual (no se recalculan).
+          final keepUnits = sameAccount && e.amountMinor == d.amount;
+          final changed = !sameAccount || e.categoryId != d.category || e.amountMinor != d.amount || e.currency != d.cur ||
+              e.baseMinor != d.base || e.sort != i || (!sameAccount && e.cleared != clr) || (!keepUnits && (e.quantityMinor != null || e.assetId != null));
+          if (!changed) continue;
+          await (db.update(db.txnLines)..where((l) => l.id.equals(e.id))).write(TxnLinesCompanion(
+                accountId: Value(d.account), categoryId: Value(d.category), amountMinor: Value(d.amount), currency: Value(d.cur),
+                baseMinor: Value(d.base), sort: Value(i), updatedAt: Value(now),
+                cleared: sameAccount ? const Value.absent() : Value(clr),
+                quantityMinor: keepUnits ? const Value.absent() : const Value(null),
+                assetId: keepUnits ? const Value.absent() : const Value(null),
+              ));
+        } else {
+          var id = deterministicId(txnId, 'line$i');
+          if (usedIds.contains(id)) id = newId();
+          await db.into(db.txnLines).insert(
+                TxnLinesCompanion.insert(
+                  id: id, createdAt: now, updatedAt: now, jarId: old.jarId, transactionId: txnId,
+                  accountId: Value(d.account), categoryId: Value(d.category), amountMinor: d.amount, currency: Value(d.cur), baseMinor: d.base,
+                  sort: Value(i), cleared: Value(clr), deletedAt: const Value(null),
+                ),
+                mode: InsertMode.insertOrReplace,
+              );
         }
+      }
+      for (final e in existing.skip(desired.length)) {
+        await (db.update(db.txnLines)..where((l) => l.id.equals(e.id))).write(TxnLinesCompanion(deletedAt: Value(now), updatedAt: Value(now)));
       }
     });
   }

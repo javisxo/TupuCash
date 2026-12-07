@@ -335,7 +335,9 @@ class Prefs extends Table {
 @DriftDatabase(tables: [Jars, Accounts, Categories, Txns, TxnLines, Sections, Schedules, InterestRules, BudgetItems, Assets, Prices, Prefs, Contacts,
     Payees, Tags, TxnTags, Attachments, Positions, Loans])
 class AppDatabase extends _$AppDatabase {
-  AppDatabase([QueryExecutor? executor]) : super(executor ?? driftDatabase(name: 'tupucash'));
+  // Compartida entre isolates: la sincronización en segundo plano usa la misma conexión que la app si está abierta.
+  AppDatabase([QueryExecutor? executor])
+      : super(executor ?? driftDatabase(name: 'tupucash', native: const DriftNativeOptions(shareAcrossIsolates: true)));
 
   @override
   int get schemaVersion => 11;

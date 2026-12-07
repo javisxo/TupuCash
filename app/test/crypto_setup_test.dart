@@ -43,7 +43,7 @@ void main() {
       repo = Repository(db);
       jarId = await repo.ensureDefaultJar('es');
       btc = await repo.createAccount(jarId: jarId, name: 'BTC wirex', group: 'crypto', currency: 'EUR', openingMinor: 16000, locale: 'es');
-      await repo.setPref('lastAccount:$jarId', btc);
+      await repo.setPref('defaultAccount:$jarId', btc);
     });
     tester.view.physicalSize = const Size(1080, 2340);
     tester.view.devicePixelRatio = 2.75;

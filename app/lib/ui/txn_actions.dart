@@ -100,6 +100,8 @@ Future<bool> deleteTxnConfirmed(BuildContext context, WidgetRef ref, TxnView v) 
   if (context.mounted) {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
       content: Text(s.deleted),
+      persist: false,
+      duration: const Duration(seconds: 5),
       action: SnackBarAction(label: s.undo, onPressed: () => repo.restoreTxn(v.txn.id)),
     ));
   }
@@ -118,7 +120,16 @@ Future<void> showTxnActions(BuildContext context, WidgetRef ref, TxnView v) asyn
           ? (label: s.unmarkReconciled, sub: null, trailing: null, value: 'unclear', selected: false)
           : (label: s.markReconciled, sub: null, trailing: null, value: 'clear', selected: false),
     (label: s.delete, sub: null, trailing: null, value: 'delete', selected: false),
-  ]);
+  ], icons: const {
+    'edit': Icons.edit_rounded,
+    'dup': Icons.content_copy_rounded,
+    'files': Icons.attach_file_rounded,
+    'clear': Icons.task_alt_rounded,
+    'unclear': Icons.remove_done_rounded,
+    'delete': Icons.delete_outline_rounded,
+  }, danger: const {
+    'delete'
+  });
   if (!context.mounted) return;
   if (r == 'files') return showAttachmentsSheet(context, ref, v);
   if (r == 'clear' || r == 'unclear') return ref.read(repositoryProvider).setCleared(v.txn.id, v.account!.id, r == 'clear');

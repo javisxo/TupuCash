@@ -9,6 +9,7 @@ import '../data/repository.dart';
 import '../l10n/strings.dart';
 import '../state/providers.dart';
 import 'fund.dart' show parseUserNumber;
+import 'balance.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
@@ -80,7 +81,9 @@ class _LoanPageState extends ConsumerState<LoanPage> {
         .map((b) => b.account)
         .where((a) => a.group == 'available' && a.currency == cur)
         .toList();
-    payFrom ??= accounts.firstOrNull?.id;
+    // Sin cuenta elegida: la predeterminada de la hucha, si sirve aquí (misma moneda), o la primera.
+    final def = ref.watch(defaultAccountIdProvider);
+    payFrom ??= accounts.where((a) => a.id == def).firstOrNull?.id ?? accounts.firstOrNull?.id;
     final p = parseUserNumber(pending.text), r = parseUserNumber(rate.text), m = int.tryParse(months.text.trim());
     final table = p != null && p > 0 && r != null && r >= 0 && m != null && m > 0 ? amortization((p * 100).round(), r, m, first) : const <LoanInstallment>[];
     String money(int v) => Money.format(v, cur, locale: locale);
@@ -124,13 +127,14 @@ class _LoanPageState extends ConsumerState<LoanPage> {
             if (d != null) setState(() => first = d);
           },
         ),
-        DropdownButtonFormField<String>(
-          initialValue: payFrom,
-          isExpanded: true,
-          dropdownColor: T.surf2,
-          decoration: InputDecoration(labelText: s.loanPayFrom),
-          items: [for (final a in accounts) DropdownMenuItem(value: a.id, child: Text(a.name))],
-          onChanged: (v) => setState(() => payFrom = v),
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          child: AccountPickerField(
+            label: s.loanPayFrom,
+            value: payFrom,
+            include: (a) => accounts.any((x) => x.id == a.id),
+            onChanged: (v) => setState(() => payFrom = v),
+          ),
         ),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,

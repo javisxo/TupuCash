@@ -136,6 +136,8 @@ Future<void> confirmYield(BuildContext context, WidgetRef ref, TxnView v, {int? 
   if (context.mounted) {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
       content: Text(s.recorded(s.shortDate(parseDateKey(chosen)))),
+      persist: false,
+      duration: const Duration(seconds: 5),
       action: SnackBarAction(
         label: s.undo,
         onPressed: () => repo.db.customUpdate("UPDATE transactions SET status = 'planned', pending_confirmation = 1, date = ? WHERE id = ?",

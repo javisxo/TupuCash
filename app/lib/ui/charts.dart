@@ -216,8 +216,10 @@ class BalanceBars extends StatelessWidget {
     final negH = height - posH;
     double h(double v) => total == 0 ? 0 : v.abs() / total * height;
     const labelH = 16.0;
+    // Sitio para el nombre de cada barra (mes, día…): crece con el tamaño de letra del sistema.
+    final nameH = math.max(22.0, 7 + MediaQuery.textScalerOf(context).scale(11) * 1.5);
     return SizedBox(
-      height: height + labelH * 2 + 22,
+      height: height + labelH * 2 + nameH,
       child: Stack(children: [
         // Línea del cero.
         Positioned(left: 0, right: 0, top: labelH + posH, child: Container(height: 1, color: T.surf3)),

@@ -11,6 +11,7 @@ import '../data/debts.dart';
 import 'account_page.dart';
 import 'debts.dart';
 import 'jar_picker.dart';
+import 'sync_refresh.dart';
 import 'theme.dart';
 import 'widgets.dart';
 import 'guide.dart';
@@ -46,8 +47,11 @@ Future<String?> showAccountPicker(BuildContext context, WidgetRef ref,
   final debts = all.where((b) => Debts.isDebt(b.account)).toList();
   final grouped = groupBySection(sections, all.where((b) => !Debts.isDebt(b.account)).toList());
   final a = context.accent;
+  final people = {for (final c in ref.read(contactsProvider).value ?? const <Contact>[]) c.id: c.name};
   Widget row(BuildContext ctx, AccountBalance b) {
     final on = b.account.id == selected;
+    // Una deuda se llama por su concepto («Restaurante»): se añade de quién es.
+    final who = Debts.isDebt(b.account) ? people[b.account.counterpartyId] : null;
     return Material(
       color: on ? a.container : Colors.transparent,
       borderRadius: BorderRadius.circular(16),
@@ -59,7 +63,12 @@ Future<String?> showAccountPicker(BuildContext context, WidgetRef ref,
           child: Row(children: [
             TonalIcon(b.account.icon, accountColor(b.account), size: 34, radius: 12),
             const SizedBox(width: 12),
-            Expanded(child: Text(b.account.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: T.tx(15, FontWeight.w700, on ? a.light : T.text))),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                Text(b.account.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: T.tx(15, FontWeight.w700, on ? a.light : T.text)),
+                if (who != null) Text(who, maxLines: 1, overflow: TextOverflow.ellipsis, style: T.tx(12, FontWeight.w500, T.textDim)),
+              ]),
+            ),
             Text(Money.format(b.balanceMinor, b.account.currency, locale: locale), style: T.tx(13, FontWeight.w600, T.textDim)),
             if (on) Padding(padding: const EdgeInsets.only(left: 6), child: Icon(Icons.check_rounded, size: 18, color: a.light)),
           ]),
@@ -143,7 +152,7 @@ class BalancePage extends ConsumerWidget {
 
     return SafeArea(
       bottom: false,
-      child: ListView(padding: const EdgeInsets.fromLTRB(16, 12, 16, 24), children: [
+      child: SyncRefresh(child: ListView(physics: const AlwaysScrollableScrollPhysics(), padding: const EdgeInsets.fromLTRB(16, 12, 16, 24), children: [
         Row(children: [
           Expanded(child: Text(s.balanceTab, style: T.tx(26, FontWeight.w800, T.text).copyWith(letterSpacing: -0.5))),
           const PrivacyButton(),
@@ -196,7 +205,7 @@ class BalancePage extends ConsumerWidget {
           label: Text(s.newAccount, style: T.tx(14, FontWeight.w700)),
           style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(48)),
         )),
-      ]),
+      ])),
     );
   }
 }
@@ -338,4 +347,55 @@ Future<void> pickSection(BuildContext context, WidgetRef ref, Account account) a
   ]);
   if (r == null) return;
   await ref.read(repositoryProvider).updateAccount(account.id, sectionId: Value(r.isEmpty ? null : r));
+}
+
+/// Campo para elegir una cuenta, como en «Apuntar»: la elegida con su icono y color y, al tocar, el selector de cuentas
+/// por secciones. [noneLabel]: una opción sin cuenta (p. ej. «Cuenta nueva»), que devuelve null.
+class AccountPickerField extends ConsumerWidget {
+  final String label;
+  final String? value;
+  final ValueChanged<String?> onChanged;
+  final bool Function(Account a)? include;
+  final String? noneLabel, noneSub;
+  const AccountPickerField(
+      {super.key, required this.label, required this.value, required this.onChanged, this.include, this.noneLabel, this.noneSub});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final accounts = (ref.watch(accountsProvider).value ?? const <AccountBalance>[]).map((b) => b.account);
+    final acc = accounts.where((a) => a.id == value).firstOrNull;
+    return Material(
+      color: T.surf2,
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: () async {
+          final r = await showAccountPicker(context, ref, title: label, selected: value, noneLabel: noneLabel, noneSub: noneSub, include: include);
+          if (r == null) return;
+          onChanged(r.isEmpty ? null : r);
+        },
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(8, 7, 10, 7),
+          child: Row(children: [
+            acc != null
+                ? TonalIcon(acc.icon, accountColor(acc), size: 36, radius: 12)
+                : Container(
+                    width: 36,
+                    height: 36,
+                    decoration: BoxDecoration(color: T.surf3, borderRadius: BorderRadius.circular(12)),
+                    child: Icon(Icons.add_rounded, color: T.textDim, size: 20),
+                  ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                Text(label, style: T.tx(11, FontWeight.w600, T.textDim)),
+                Text(acc?.name ?? noneLabel ?? '—', maxLines: 1, overflow: TextOverflow.ellipsis, style: T.tx(15, FontWeight.w800, T.text)),
+              ]),
+            ),
+            Icon(Icons.expand_more_rounded, color: T.textDim),
+          ]),
+        ),
+      ),
+    );
+  }
 }

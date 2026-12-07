@@ -1,0 +1,156 @@
+# Servidor de TupuCash
+
+Sincroniza tus huchas entre tus dispositivos. Lo montas tú, en tu casa o donde quieras: tus datos van a tu servidor y a
+ningún otro sitio. Es un solo programa con su base de datos (SQLite): sin Docker si no quieres, sin base de datos
+aparte.
+
+> **0.9.4**: sincroniza las huchas de cada usuario entre sus dispositivos (también con la app cerrada, si se activa).
+> Compartir una hucha con otras personas y la gestión de dispositivos y usuarios desde la app llegarán en las
+> próximas versiones.
+
+## Instalar
+
+### Sin Docker (Linux con systemd)
+
+1. Descarga `tupucash-server-<versión>-linux-x64.tar.gz` (o `-linux-arm64` para Raspberry Pi y similares) de Releases.
+2. Descomprime e instala:
+   ```sh
+   tar xzf tupucash-server-0.9.4-linux-x64.tar.gz
+   cd tupucash-server-0.9.4-linux-x64
+   sudo ./install.sh
+   ```
+   Queda en `/opt/tupucash`, con sus datos en `/var/lib/tupucash`, la configuración en `/etc/tupucash/server.env` y
+   arrancando solo con el sistema (`systemctl status tupucash-server`). Al terminar enseña la **huella del certificado**.
+3. Pon en `TUPUCASH_TLS_NAMES` (en `/etc/tupucash/server.env`) la IP o el nombre con el que te conectarás, y
+   `sudo systemctl restart tupucash-server`.
+
+Para probarlo sin instalar nada: `./bin/tupucash_server serve --data ./datos`.
+
+### Con Docker
+
+Desde la raíz del repositorio:
+
+```sh
+docker compose -f server/deploy/docker-compose.yml up -d
+docker compose -f server/deploy/docker-compose.yml logs   # aquí sale la huella del certificado
+```
+
+Los datos quedan en `server/deploy/data`. Las opciones van como variables de entorno en `docker-compose.yml`.
+
+## Actualizar
+
+- **Sin Docker:** descomprime el paquete nuevo y vuelve a ejecutar `sudo ./install.sh`. Cambia el programa y reinicia el
+  servicio; los datos (`/var/lib/tupucash`), el certificado y la configuración (`/etc/tupucash/server.env`) se quedan.
+- **Con Docker:** desde la raíz del código actualizado, `docker compose -f server/deploy/docker-compose.yml up -d --build`.
+
+Las apps conectadas siguen funcionando: no hace falta volver a entrar.
+
+## Conectar la app
+
+En la app: **Más → Sincronizar**, escribe la dirección (`192.168.1.10` o `192.168.1.10:8443`) y:
+
+1. La app enseña la **huella del certificado**: compárala con la del servidor (`tupucash-server fingerprint`). Si
+   coincide, la app solo hablará con ese servidor (como SSH la primera vez).
+2. Si el servidor es nuevo, la primera persona que se conecta crea la **cuenta de administrador**. También se puede
+   crear antes: `tupucash-server user add <nombre> --admin`.
+3. Si ya tenías datos en el servidor y en el móvil, la app pregunta si **juntarlos** o **quedarse solo con los del
+   servidor** (guarda antes una copia de seguridad).
+
+Si llegas al servidor de varias formas (en casa, por VPN, con un dominio…), añádelas en *Opciones de sincronización →
+Direcciones del servidor*: se prueban por orden y se usa la primera que responde. La app comprueba que todas son el
+mismo servidor (y la huella de cada una).
+
+Desde ese momento sincroniza sola: al abrir la app, al volver a ella, unos segundos después de cada cambio y cada
+5 minutos. Funciona sin conexión: lo que apuntes se sube cuando haya red.
+
+## Opciones
+
+| Opción | Variable | Por defecto | |
+|---|---|---|---|
+| `--port` | `TUPUCASH_PORT` | `8443` | Puerto |
+| `--bind` | `TUPUCASH_BIND` | `0.0.0.0` | Dirección en la que escucha |
+| `--data` | `TUPUCASH_DATA` | `./data` | Carpeta de datos (base, certificado, copias) |
+| `--tls` | `TUPUCASH_TLS` | `self-signed` | `self-signed`: certificado propio · `files`: el tuyo · `off`: sin cifrar |
+| `--cert`, `--key` | `TUPUCASH_TLS_CERT`, `TUPUCASH_TLS_KEY` | | Certificado y clave PEM (con `files`) |
+| `--name` | `TUPUCASH_TLS_NAMES` | `localhost` | Nombres o IPs para el certificado propio |
+| `--registration` | `TUPUCASH_REGISTRATION` | no | Que cualquiera pueda crearse una cuenta |
+| `--backup-keep` | `TUPUCASH_BACKUP_KEEP` | `14` | Copias diarias que se guardan |
+| `--log` | `TUPUCASH_LOG` | `info` | Registro: `off`, `info` (una línea por petición) o `debug` (con desglose por tabla) |
+| | `TUPUCASH_ADMIN_USER`, `TUPUCASH_ADMIN_PASSWORD` | | Crea el administrador al arrancar si no hay usuarios |
+
+**Acceso desde fuera de casa**: lo que prefieras. Con una VPN (WireGuard, Tailscale…) no hay que abrir nada. Si lo
+expones a internet, mejor detrás de un proxy con un certificado de verdad (Caddy, nginx, Traefik) con `--tls off`
+escuchando solo en local (`--bind 127.0.0.1`), o con `--tls files` y tu certificado. En la app, una dirección con
+`https://` y sin puerto usa el 443.
+
+## Administrar
+
+```sh
+tupucash-server user add <nombre> [--admin]   # pide la contraseña (o --password-stdin)
+tupucash-server user passwd <nombre>
+tupucash-server user list
+tupucash-server user disable <nombre>          # y cierra todas sus sesiones
+tupucash-server backup                          # copia ahora
+tupucash-server restore [copia.sqlite]          # recuperar una copia (con el servidor parado); sin indicarla, elegir
+tupucash-server fingerprint
+```
+
+Con systemd: `sudo -u tupucash tupucash-server <orden> --data /var/lib/tupucash`. Con Docker:
+`docker compose -f server/deploy/docker-compose.yml exec tupucash /opt/tupucash/bin/tupucash_server <orden>`.
+
+## Registro (para depurar)
+
+`journalctl -u tupucash-server` (o `docker compose … logs`) enseña una línea por petición:
+
+```
+2026-12-07T09:30:01 POST /api/sync/push 200 35ms u=703e3a84 d=e5a90db3 subida: 3 filas, 3 con cambios, 0 rechazadas
+```
+
+Con `TUPUCASH_LOG=debug` añade el desglose por tabla y los motivos de los rechazos. **Nunca** apunta contraseñas,
+tokens, nombres de usuario ni el contenido de las filas (importes, notas, nombres): usuarios (`u=`) y dispositivos
+(`d=`) van con un identificador corto, el mismo que sale en el registro de depuración de la app. Solo los accesos
+fallidos llevan la IP, por seguridad. Se puede compartir tal cual para pedir ayuda.
+
+## Copias de seguridad
+
+Cada día hace una copia de la base en `<datos>/backups` y guarda las 14 últimas. Para volver a una:
+
+```sh
+sudo systemctl stop tupucash-server
+sudo -u tupucash tupucash-server restore --data /var/lib/tupucash   # enseña las copias y eliges una (o --latest)
+sudo systemctl start tupucash-server
+```
+
+`restore` comprueba que la copia está bien, guarda antes lo que hay ahora (`backups/antes-de-recuperar-….sqlite`) y
+quita los ficheros de escrituras pendientes. **No copies la copia a mano encima de `tupucash.sqlite`**: si el servidor se
+cortó de golpe, junto a la base quedan `tupucash.sqlite-wal` y `-shm`, y SQLite los aplicaría encima de la copia.
+
+Además, cada dispositivo sigue teniendo todos sus datos y sus propias copias: lo que esté en un móvil y no en la copia
+recuperada se vuelve a subir desde él.
+
+## Seguridad
+
+- Contraseñas con **Argon2id**; tras 5 intentos fallidos en 15 minutos (por usuario o por IP) hay que esperar.
+- Cada dispositivo tiene su propia sesión; en el servidor solo se guarda la huella (SHA-256) de cada token.
+- Cada usuario solo ve sus huchas y sus ajustes.
+- Certificado propio ECDSA P-256 que la app fija la primera vez: si cambiara, la app deja de conectarse y avisa.
+- En el móvil, la sesión se guarda aparte de la base de datos: no viaja en las copias de seguridad ni en la copia del
+  sistema de Android.
+- Sin cifrado de extremo a extremo (de momento): quien administra el servidor puede leer los datos que hay en él.
+
+## Cómo funciona
+
+El servidor guarda cada fila como un documento JSON por hucha, sin conocer las tablas de la app. Cada campo lleva un
+reloj lógico híbrido (HLC); al juntar dos versiones de una fila gana, campo a campo, la edición más reciente (por la
+hora en que se hizo, no en la que se sincronizó). En la app, triggers de SQLite apuntan cada cambio; nada se escapa.
+El código compartido entre la app y el servidor está en `packages/core`.
+
+## Compilar
+
+```sh
+cd server
+dart pub get
+dart test
+dart build cli -t bin/tupucash_server.dart      # build/cli/linux_x64/bundle
+docker build -f server/deploy/Dockerfile -t tupucash-server .   # desde la raíz
+```

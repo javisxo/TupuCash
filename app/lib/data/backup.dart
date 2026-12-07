@@ -21,9 +21,10 @@ class BackupException implements Exception {
 bool isPortableSetting(String key) =>
     const {
       'theme', 'locale', 'accent', 'accentPerJar', 'todaySummary', 'simple', 'privacy', 'notify', 'notifyV', 'updateEvery',
-      'autoBackupHours', 'extBackupDays', 'csvPresets', 'jar', 'tutorialDone',
+      'autoBackupHours', 'extBackupDays', 'csvPresets', 'jar', 'tutorialDone', 'qeDrafts', 'qeSwipe',
     }.contains(key) ||
-    key.startsWith('lastAccount:');
+    key.startsWith('lastAccount:') ||
+    key.startsWith('defaultAccount:');
 
 /// Lo que trae una copia: versión del esquema, huchas y movimientos.
 typedef BackupInfo = ({int schema, int jars, int txns});

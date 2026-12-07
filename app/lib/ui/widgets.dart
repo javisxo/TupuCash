@@ -219,49 +219,78 @@ class _Badge extends StatelessWidget {
       );
 }
 
-/// Hoja inferior con una lista de opciones.
+/// Hoja inferior con una lista de opciones: cada una en su recuadro; la elegida, en el color de la app y con marca.
+/// [icons]: icono de cada opción (opcional). [danger]: opciones que borran o no se pueden deshacer, en rojo.
 Future<V?> showOptionsSheet<V>(BuildContext context,
-    {required String title, required List<({String label, String? sub, String? trailing, V value, bool selected})> options, String? guideId}) {
+    {required String title,
+    required List<({String label, String? sub, String? trailing, V value, bool selected})> options,
+    String? guideId,
+    Map<V, IconData> icons = const {},
+    Set<V> danger = const {}}) {
+  final a = context.accent;
   return showModalBottomSheet<V>(
     context: context,
     isScrollControlled: true,
     builder: (ctx) => SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Padding(padding: const EdgeInsets.fromLTRB(4, 0, 4, 10), child: Text(title, style: T.tx(18, FontWeight.w800, T.text))),
-          Flexible(
-            child: GuideTarget(guideId ?? 'sheet.options', child: ListView(shrinkWrap: true, children: [
-              for (final o in options)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 4),
-                  child: Material(
-                    color: o.selected ? T.surf3 : Colors.transparent,
-                    borderRadius: BorderRadius.circular(18),
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(18),
-                      onTap: () => Navigator.pop(ctx, o.value),
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(minHeight: 56),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                          child: Row(children: [
-                            Expanded(
-                              child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-                                Text(o.label, style: T.tx(15, FontWeight.w700, T.text)),
-                                if (o.sub != null) Text(o.sub!, style: T.tx(12, FontWeight.w500, T.textDim)),
-                              ]),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.85),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Padding(padding: const EdgeInsets.fromLTRB(4, 0, 4, 10), child: Text(title, style: T.tx(18, FontWeight.w800, T.text))),
+            Flexible(
+              child: GuideTarget(guideId ?? 'sheet.options', child: ListView(shrinkWrap: true, children: [
+                for (final o in options)
+                  Builder(builder: (_) {
+                    final bad = danger.contains(o.value);
+                    final icon = icons[o.value];
+                    final fg = bad ? T.expense : (o.selected ? a.light : T.text);
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Material(
+                        color: o.selected ? a.container : (bad ? T.expense.withValues(alpha: 0.10) : T.surf2),
+                        borderRadius: BorderRadius.circular(18),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(18),
+                          onTap: () => Navigator.pop(ctx, o.value),
+                          child: Container(
+                            constraints: const BoxConstraints(minHeight: 56),
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(18),
+                              border: Border.all(color: o.selected ? a.color.withValues(alpha: 0.6) : Colors.transparent, width: 1.5),
                             ),
-                            if (o.trailing != null) Text(o.trailing!, style: T.tx(14, FontWeight.w600, T.textDim)),
-                          ]),
+                            child: Row(children: [
+                              if (icon != null) ...[
+                                Container(
+                                  width: 36,
+                                  height: 36,
+                                  decoration: BoxDecoration(
+                                    color: bad ? T.expense.withValues(alpha: 0.16) : (o.selected ? a.color.withValues(alpha: 0.2) : T.surf3),
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  child: Icon(icon, size: 20, color: bad ? T.expense : (o.selected ? a.light : T.textDim)),
+                                ),
+                                const SizedBox(width: 12),
+                              ],
+                              Expanded(
+                                child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                                  Text(o.label, style: T.tx(15, FontWeight.w700, fg)),
+                                  if (o.sub != null) Text(o.sub!, style: T.tx(12, FontWeight.w500, T.textDim)),
+                                ]),
+                              ),
+                              if (o.trailing != null) Text(o.trailing!, style: T.tx(14, FontWeight.w600, T.textDim)),
+                              if (o.selected) Padding(padding: const EdgeInsets.only(left: 6), child: Icon(Icons.check_rounded, size: 18, color: a.light)),
+                            ]),
+                          ),
                         ),
                       ),
-                    ),
-                  ),
-                ),
-            ])),
-          ),
-        ]),
+                    );
+                  }),
+              ])),
+            ),
+          ]),
+        ),
       ),
     ),
   );
@@ -381,12 +410,12 @@ class AccentSwatches extends StatelessWidget {
   final ValueChanged<String> onSelect;
   const AccentSwatches({super.key, required this.selected, required this.onSelect});
 
+  static const _size = 38.0, _minGap = 6.0;
+
   @override
   Widget build(BuildContext context) {
     final s = context.s;
-    return Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-      for (final acc in Accent.all)
-        Semantics(
+    Widget dot(Accent acc) => Semantics(
           label: s.accentName(acc.key),
           selected: acc.key == selected,
           button: true,
@@ -394,8 +423,8 @@ class AccentSwatches extends StatelessWidget {
             customBorder: const CircleBorder(),
             onTap: () => onSelect(acc.key),
             child: Container(
-              width: 38,
-              height: 38,
+              width: _size,
+              height: _size,
               padding: const EdgeInsets.all(3),
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
@@ -412,8 +441,28 @@ class AccentSwatches extends StatelessWidget {
               ),
             ),
           ),
-        ),
-    ]);
+        );
+    // En una fila si caben; si no (móvil estrecho, letra grande, dentro de un diálogo), en dos filas iguales.
+    return LayoutBuilder(builder: (context, c) {
+      final all = Accent.all;
+      if (c.maxWidth >= all.length * _size + (all.length - 1) * _minGap) {
+        return Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [for (final a in all) dot(a)]);
+      }
+      final half = (all.length / 2).ceil();
+      final w = (half * _size + (half - 1) * 24).clamp(0.0, c.maxWidth);
+      Widget row(Iterable<Accent> list) => SizedBox(
+            width: w,
+            child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+              for (final a in list) dot(a),
+              for (var i = list.length; i < half; i++) const SizedBox(width: _size),
+            ]),
+          );
+      return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        row(all.take(half)),
+        const SizedBox(height: 10),
+        row(all.skip(half)),
+      ]);
+    });
   }
 }
 
@@ -427,13 +476,18 @@ Future<String?> pickJarColor(BuildContext context, {required String title, requi
       builder: (ctx, set) => AlertDialog(
         backgroundColor: T.surf2,
         title: Text(title, style: T.tx(18, FontWeight.w800, T.text)),
-        content: SizedBox(
-          width: 360,
-          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-            AccentSwatches(selected: sel, onSelect: (v) => set(() => sel = v)),
-            const SizedBox(height: 12),
-            Text(s.jarColorHint, style: T.tx(12, FontWeight.w500, T.textDim)),
-          ]),
+        // Todo el ancho que deje el diálogo (los colores se reparten en dos filas si no caben en una).
+        // Como mucho 360 de ancho (tablet); en un móvil, lo que deje el diálogo.
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 360),
+          child: SizedBox(
+            width: double.maxFinite,
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+              AccentSwatches(selected: sel, onSelect: (v) => set(() => sel = v)),
+              const SizedBox(height: 12),
+              Text(s.jarColorHint, style: T.tx(12, FontWeight.w500, T.textDim)),
+            ]),
+          ),
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: Text(s.cancel)),
@@ -476,3 +530,74 @@ String? unitLabelOf(Asset a) {
   return sym.isNotEmpty && sym.length <= 6 ? sym.toUpperCase() : null;
 }
 
+
+/// Texto que **no parte palabras por la mitad**: si la palabra más larga no cabe en el ancho (pantalla estrecha, letra
+/// grande del sistema), reduce la letra lo justo (hasta un 60 %). Para etiquetas cortas bajo iconos («Supermercado»).
+class WordSafeText extends StatelessWidget {
+  final String text;
+  final TextStyle style;
+  final int maxLines;
+  final TextAlign textAlign;
+  const WordSafeText(this.text, {super.key, required this.style, this.maxLines = 2, this.textAlign = TextAlign.center});
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(builder: (context, c) {
+        final scaler = MediaQuery.textScalerOf(context);
+        // El mismo estilo con el que se pinta (el heredado más el propio), para medir igual.
+        final full = DefaultTextStyle.of(context).style.merge(style);
+        var longest = 0.0;
+        for (final w in text.split(RegExp(r'\s+'))) {
+          if (w.isEmpty) continue;
+          final p = TextPainter(text: TextSpan(text: w, style: full), textDirection: TextDirection.ltr, textScaler: scaler, maxLines: 1)
+            ..layout();
+          if (p.width > longest) longest = p.width;
+          p.dispose();
+        }
+        // Un 4 % de margen: el redondeo al pintar puede necesitar algo más que lo medido.
+        final factor = (longest <= c.maxWidth || longest == 0) ? 1.0 : (c.maxWidth * 0.96 / longest).clamp(0.6, 1.0);
+        return Text(text,
+            textAlign: textAlign,
+            maxLines: maxLines,
+            overflow: TextOverflow.ellipsis,
+            style: style.copyWith(fontSize: (style.fontSize ?? 14) * factor));
+      });
+}
+
+/// Una parte de una pantalla a la que se puede llevar desde un buscador: si [id] es [focus], al abrir se desplaza
+/// hasta ella y se resalta un momento con un borde del color de la app.
+class Spotlight extends StatefulWidget {
+  final String id;
+  final String? focus;
+  final Widget child;
+  const Spotlight({super.key, required this.id, required this.focus, required this.child});
+  @override
+  State<Spotlight> createState() => _SpotlightState();
+}
+
+class _SpotlightState extends State<Spotlight> {
+  bool lit = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.id != widget.focus) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      await Scrollable.ensureVisible(context, duration: const Duration(milliseconds: 350), alignment: 0.15);
+      if (!mounted) return;
+      setState(() => lit = true);
+      await Future<void>.delayed(const Duration(milliseconds: 1800));
+      if (mounted) setState(() => lit = false);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => AnimatedContainer(
+        duration: const Duration(milliseconds: 300),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(26),
+          border: Border.all(color: lit ? context.accent.color : Colors.transparent, width: 2.5),
+        ),
+        child: widget.child,
+      );
+}

@@ -1,0 +1,33 @@
+# Unidad de systemd para el servidor de TupuCash sin Docker.
+# Instalación: ver server/README.md (o deploy/install.sh).
+[Unit]
+Description=TupuCash server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=tupucash
+Group=tupucash
+EnvironmentFile=-/etc/tupucash/server.env
+ExecStart=/opt/tupucash/bin/tupucash_server serve --data /var/lib/tupucash
+Restart=on-failure
+RestartSec=5
+
+# Endurecimiento
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+ReadWritePaths=/var/lib/tupucash
+StateDirectory=tupucash
+StateDirectoryMode=0700
+
+[Install]
+WantedBy=multi-user.target

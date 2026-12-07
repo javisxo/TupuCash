@@ -850,7 +850,7 @@ class _ReportPageState extends ConsumerState<ReportPage> {
         final now = DateTime.now();
         final rows = <(PersonDebt, int?)>[];
         for (final d in list) {
-          final ids = [if (d.owedToMe != 0) d.receivable?.account.id, if (d.iOwe != 0) d.payable?.account.id].whereType<String>();
+          final ids = d.open.map((b) => b.account.id);
           String? since;
           for (final id in ids) {
             final x = await debts.outstandingSince(id);
