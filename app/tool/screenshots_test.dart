@@ -455,17 +455,20 @@ Future<void> _demoData(AppDatabase db, Repository repo, String jarId) async {
   // Deudas: a Lucía le presté para el viaje (vence pronto y ya devolvió una parte); Carlos me prestó para un concierto.
   final debts = Debts(repo);
   final lucia = await debts.contactNamed(jarId, 'Lucía');
+  // Cada deuda es su propia cuenta, con su concepto.
+  final lr = await debts.newDebtAccount(jarId, lucia,
+      receivable: true, locale: 'es', concept: 'Viaje a Lisboa', dueDate: dateKey(today.add(const Duration(days: 5))));
   await debts.lend(jarId: jarId, contactId: lucia, accountId: bank.id, amountMinor: 45000, date: dateKey(today.subtract(const Duration(days: 40))),
-      locale: 'es', note: 'Viaje a Lisboa', dueDate: dateKey(today.add(const Duration(days: 5))));
-  final lr = await debts.debtAccount(jarId, lucia, receivable: true, locale: 'es');
+      locale: 'es', intoDebtId: lr.id);
   await debts.repay(debt: lr, accountId: bank.id, amountMinor: 15000, date: dateKey(today.subtract(const Duration(days: 10))));
   final carlos = await debts.contactNamed(jarId, 'Carlos');
   await debts.borrow(jarId: jarId, contactId: carlos, accountId: cash.id, amountMinor: 6000, date: dateKey(today.subtract(const Duration(days: 3))),
       locale: 'es', note: 'Entradas del concierto');
   final marta = await debts.contactNamed(jarId, 'Marta');
-  await debts.lend(jarId: jarId, contactId: marta, accountId: bank.id, amountMinor: 2000, date: dateKey(today.subtract(const Duration(days: 90))), locale: 'es');
-  await debts.repay(debt: await debts.debtAccount(jarId, marta, receivable: true, locale: 'es'), accountId: bank.id, amountMinor: 2000,
-      date: dateKey(today.subtract(const Duration(days: 60))));
+  final mr = await debts.newDebtAccount(jarId, marta, receivable: true, locale: 'es', concept: 'Cena');
+  await debts.lend(jarId: jarId, contactId: marta, accountId: bank.id, amountMinor: 2000, date: dateKey(today.subtract(const Duration(days: 90))),
+      locale: 'es', intoDebtId: mr.id);
+  await debts.repay(debt: mr, accountId: bank.id, amountMinor: 2000, date: dateKey(today.subtract(const Duration(days: 60))));
 }
 
 /// Precios de demostración para las capturas (sin internet).
