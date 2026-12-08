@@ -239,11 +239,19 @@ class SyncEngine {
     }
   }
 
+  /// Un id de fila es seguro si solo lleva letras, números y `_ : . -` (los UUID y las claves de ajustes los
+  /// cumplen) y no contiene `..`. Así nunca puede formar una ruta que se salga de su carpeta.
+  static final _idOk = RegExp(r'^[A-Za-z0-9_:.-]{1,128}$');
+  static bool _safeSyncId(String id) => _idOk.hasMatch(id) && !id.contains('..');
+
   Future<void> _apply(List<SyncChange> changes, SyncReport rep) async {
     final known = {...sdb.dataTables, SyncDb.prefs};
     final byTable = <String, List<SyncChange>>{};
     for (final c in changes) {
       if (!known.contains(c.table)) continue; // de una versión más nueva de la app: se ignora
+      // El id del servidor acaba en nombres de archivo (adjuntos): se rechaza el que tenga separadores de ruta o `..`,
+      // para que un servidor malicioso no pueda salir de la carpeta y borrar o leer otros archivos de la app.
+      if (!_safeSyncId(c.id)) continue;
       if (c.table == SyncDb.prefs ? (c.scope != Scope.user(userId) || !isSyncedPref(c.id)) : !Scope.isJar(c.scope)) continue;
       // Una fila que dice ser de otra hucha que la de su alcance no se acepta.
       if (c.table != SyncDb.prefs) {

@@ -541,4 +541,33 @@ void main() {
     expect(server.store.clientLogDevices().single['reports'], 2);
     await a.db.close();
   });
+
+  test('un adjunto con id de ruta («../») no llega a la base del otro móvil al bajar', () async {
+    // Móvil A con un adjunto normal y otro cuyo id trae «../» (como lo colaría un servidor malicioso).
+    final a = Device();
+    final jar = await a.repo.ensureDefaultJar('es');
+    final acc = await a.repo.createAccount(jarId: jar, name: 'Banco', group: 'available', currency: 'EUR', openingMinor: 0, locale: 'es');
+    final cat = (await a.db.select(a.db.categories).get()).firstWhere((c) => c.kind == 'expense').id;
+    final t1 = await a.repo.addIncomeExpense(jarId: jar, kind: 'expense', accountId: acc, currency: 'EUR', split: [(cat, 100)], date: '2026-12-01');
+    final now = DateTime.now().millisecondsSinceEpoch;
+    Future<void> att(String id, String filename) => a.db.into(a.db.attachments).insert(
+          AttachmentsCompanion.insert(id: id, createdAt: now, updatedAt: now, jarId: jar, transactionId: t1, filename: filename),
+        );
+    await att('0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b', 'recibo.jpg'); // normal
+    await att('../../tupucash', 'x.sqlite'); // envenenado
+    await login(a, setup: true);
+    await a.sdb.enqueueAll();
+    await a.sync();
+
+    // Móvil B se queda con lo del servidor.
+    final b = Device();
+    await b.repo.ensureDefaultJar('es');
+    await login(b);
+    await b.sdb.setMeta('replaceLocal', '1');
+    await b.sync();
+    expect(await b.count("SELECT COUNT(*) FROM attachments WHERE id = '0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b'"), 1, reason: 'un adjunto normal sí baja');
+    expect(await b.count("SELECT COUNT(*) FROM attachments WHERE id = '../../tupucash'"), 0, reason: 'el id con «..» se descarta');
+    await a.db.close();
+    await b.db.close();
+  });
 }

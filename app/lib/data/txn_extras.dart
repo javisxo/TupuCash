@@ -114,8 +114,12 @@ extension TxnExtras on Repository {
   static Directory attachmentsDir(Directory base) => Directory('${base.path}/attachments');
 
   static File attachmentFile(Directory base, Attachment a) {
-    final ext = a.filename.contains('.') ? a.filename.substring(a.filename.lastIndexOf('.')) : '';
-    return File('${attachmentsDir(base).path}/${a.id}$ext');
+    // El id y la extensión pueden venir de datos sincronizados: se limitan a caracteres seguros para que el archivo
+    // quede siempre dentro de la carpeta de adjuntos (los ids legítimos son UUID, así que no cambian).
+    final id = a.id.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
+    final dot = a.filename.lastIndexOf('.');
+    final ext = dot >= 0 ? a.filename.substring(dot + 1).replaceAll(RegExp(r'[^A-Za-z0-9]'), '') : '';
+    return File('${attachmentsDir(base).path}/$id${ext.isEmpty ? '' : '.$ext'}');
   }
 
   /// Copia [src] a la carpeta de la app y lo enlaza al movimiento.
