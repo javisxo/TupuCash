@@ -174,7 +174,11 @@ void main() {
     await b.sync();
 
     // A renombra el lunes (sin conexión); B lo renombra el martes y sincroniza; A se conecta el miércoles.
-    final monday = DateTime(2026, 12, 7).millisecondsSinceEpoch, tuesday = DateTime(2026, 12, 8).millisecondsSinceEpoch;
+    // Horas relativas a ahora (no fechas fijas): las dos ediciones tienen que ser posteriores a la sincronización de
+    // arriba y no estar en el futuro al sincronizar, o el reloj las ajusta y empatan.
+    final base = DateTime.now().millisecondsSinceEpoch;
+    final monday = base + 10, tuesday = base + 20;
+    await Future<void>.delayed(const Duration(milliseconds: 50));
     await a.db.customStatement('UPDATE accounts SET name = ?, updated_at = ? WHERE id = ?', ['Lunes', monday, acc]);
     await b.db.customStatement('UPDATE accounts SET name = ?, updated_at = ? WHERE id = ?', ['Martes', tuesday, acc]);
     await b.sync();
